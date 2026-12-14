@@ -1,0 +1,56 @@
+name: Test and publish UriExpress
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: uriexpress-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and run unit and integration tests
+        run: |
+          sh deploy/init.sh
+          docker compose config --quiet
+          docker compose build app
+      - name: Check MySQL, Redis, gateway and application
+        run: |
+          docker compose up -d --no-build --wait --wait-timeout 180
+          docker compose exec -T gateway nginx -t
+          python3 deploy/smoke.py
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run Chromium user journeys
+        run: |
+          docker build --target frontend -t uri-web:ci .
+          docker create --name uri-assets uri-web:ci
+          docker cp uri-assets:/src/web/dist web/
+          python3 -m pip install playwright
+          python3 -m playwright install chromium --with-deps
+          BROWSER_TEST=1 go test -count=1 -run TestBrowser ./internal/express
+      - name: Publish verified image
+        if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag uriexpress:local "$image:$GITHUB_REF_NAME"
+          docker tag uriexpress:local "$image:latest"
+          docker push "$image:$GITHUB_REF_NAME"
+          docker push "$image:latest"
+      - name: Shut down isolated test stack
+        if: always()
+        run: docker compose down

@@ -1,0 +1,346 @@
+import { useEffect, useState } from 'react'
+import {
+  Alert,
+  Button,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  Paper,
+  Tab,
+  Tabs,
+  TextField,
+} from '@mui/material'
+import { DataGrid, type GridColDef } from '@mui/x-data-grid'
+import { zhCN } from '@mui/x-data-grid/locales'
+import { api, date, Failure, money, type Config, type Profile, type Overview } from './api'
+import Metrics from './Stats'
+import { logout } from './User'
+
+const actions: Record<string, string> = {
+  bind: '验证账户',
+  block: '停用',
+  unblock: '恢复',
+  grant: '手动授权',
+  revoke: '取消手动授权',
+  reset: '用户重置',
+  admin_reset: '重置地址',
+  limit: '设置限流',
+  auth: '鉴权',
+}
+const prompts: Record<string, string> = {
+  block: '停用后，该账户的所有密钥都将无法使用加速地址。原有 New API 服务不受影响。',
+  unblock: '恢复后，符合开通条件的账户可以继续使用加速服务。',
+  grant: '授权后，此账户无需满足累计消费条件即可使用加速服务。已停用的账户仍需手动恢复。',
+  revoke: '取消授权后，系统将按账户累计消费判断开通资格。未达到开通条件的账户将无法使用加速地址。',
+  admin_reset: '原地址将立即失效。请通知用户更新所有客户端的 Base URL。',
+}
+type LogRow = {
+  id: number
+  uid: number
+  action: string
+  status: number
+  created_at: string
+  resource: string
+  latency_ms: number
+}
+type Row = Partial<Profile & LogRow> & { uid: number }
+
+function Login({ done }: { done: () => void }) {
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  return (
+    <Paper className="card admin-login" elevation={0}>
+      <h2>管理员登录</h2>
+      <p>使用管理员账户登录 UriExpress 管理后台。</p>
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault()
+          setBusy(true)
+          try {
+            await api('admin/login', Object.fromEntries(new FormData(e.currentTarget)))
+            done()
+          } catch (e) {
+            setError((e as Error).message)
+          } finally {
+            setBusy(false)
+          }
+        }}
+      >
+        <TextField autoComplete="username" label="用户名" name="username" required />
+        <TextField autoComplete="current-password" type="password" label="密码" name="password" required />
+        {error && <Alert severity="error">{error}</Alert>}
+        <Button type="submit" disabled={busy} className="primary" variant="contained">
+          登录
+        </Button>
+      </form>
+    </Paper>
+  )
+}
+
+export default function Admin({ cfg }: { cfg: Config }) {
+  const [overview, setOverview] = useState<Overview | null>()
+  const [error, setError] = useState('')
+  const [rows, setRows] = useState<{ items: Row[]; total: number }>({ items: [], total: 0 })
+  const [page, setPage] = useState(0)
+  const [tab, setTab] = useState(0)
+  const [uid, setUid] = useState('')
+  const [version, setVersion] = useState(0)
+  const [busy, setBusy] = useState(false)
+  const [selected, setSelected] = useState<Profile>()
+  const [action, setAction] = useState('')
+  const [rpm, setRPM] = useState('')
+  const [saving, setSaving] = useState(false)
+  const refresh = () => setVersion((v) => v + 1)
+  const fail = (e: Error) => {
+    if (e instanceof Failure && e.status === 401) {
+      setSelected(undefined)
+      setOverview(null)
+    } else setError(e.message)
+  }
+  useEffect(() => {
+    let live = true
+    setError('')
+    setBusy(true)
+    const suffix = `?page=${page}&uid=${encodeURIComponent(uid)}&type=${tab === 2 ? 'audit' : 'auth'}`
+    const timer = setTimeout(async () => {
+      try {
+        const info = await api<Overview>('admin/overview')
+        if (!live) return
+        setOverview(info)
+        if (tab !== 3) {
+          const list = await api<typeof rows>('admin/' + (tab === 0 ? 'accounts' : 'events') + suffix)
+          if (live) setRows(list)
+        }
+      } catch (e) {
+        if (live) fail(e as Error)
+      } finally {
+        if (live) setBusy(false)
+      }
+    }, 150)
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [version, tab, uid, page])
+  if (overview === null)
+    return (
+      <Login
+        done={() => {
+          setOverview(undefined)
+          refresh()
+        }}
+      />
+    )
+  if (!overview)
+    return (
+      <section className="page">
+        {error ? (
+          <Alert severity="error" action={<Button onClick={refresh}>重试</Button>}>
+            {error}
+          </Alert>
+        ) : (
+          <CircularProgress />
+        )}
+      </section>
+    )
+  const cols: GridColDef<Row>[] = [
+    { field: 'uid', headerName: '账户 ID', width: 105 },
+    ...(tab === 0
+      ? [
+          {
+            field: 'used',
+            headerName: '累计消费',
+            width: 140,
+            valueFormatter: (v: number | null) => (v == null ? '未授权查询' : money(v / cfg.unit)),
+          },
+          {
+            field: 'eligible',
+            headerName: '状态',
+            width: 125,
+            valueGetter: (_: unknown, a: Row) =>
+              a.blocked ? '已停用' : a.granted ? '手动授权' : a.eligible ? '已开通' : '未达标',
+          },
+          {
+            field: 'rpm',
+            headerName: '每分钟限额',
+            width: 130,
+            valueFormatter: (n: number | null) => (n == null ? '系统默认' : n || '无限制'),
+          },
+          { field: 'updated_at', headerName: '最近更新', minWidth: 190, flex: 1, valueFormatter: date },
+          {
+            field: 'op',
+            headerName: '操作',
+            width: 110,
+            renderCell: ({ row }: { row: Row }) => (
+              <Button
+                onClick={() => {
+                  setSelected(row as Profile)
+                  setAction('')
+                  setRPM(row.rpm?.toString() ?? '')
+                }}
+              >
+                管理
+              </Button>
+            ),
+          },
+        ]
+      : [
+          { field: 'action', headerName: '操作', width: 155, valueFormatter: (v: string) => actions[v] || v },
+          { field: 'resource', headerName: '接口', width: 160 },
+          { field: 'status', headerName: '状态码' },
+          { field: 'latency_ms', headerName: '耗时 (ms)' },
+          { field: 'created_at', headerName: '时间', minWidth: 185, flex: 1, valueFormatter: date },
+        ]),
+  ]
+  const submit = async () => {
+    if (!selected || !action) return
+    setSaving(true)
+    try {
+      await api('admin/accounts/' + selected.uid, {
+        action,
+        rpm: action === 'limit' && rpm !== '' ? Number(rpm) : null,
+      })
+      setSelected(undefined)
+      refresh()
+    } catch (e) {
+      setSelected(undefined)
+      fail(e as Error)
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <section className="page">
+      <div className="row">
+        <h2>管理后台</h2>
+        <div>
+          <Button onClick={refresh}>刷新</Button>
+          <Button color="inherit" onClick={() => logout('admin').catch(fail)}>
+            退出登录
+          </Button>
+        </div>
+      </div>
+      {error && <Alert severity="error">{error}</Alert>}
+      <Metrics stats={overview.stats} />
+      <Tabs
+        value={tab}
+        onChange={(_, v) => {
+          setTab(v)
+          setPage(0)
+          setRows({ items: [], total: 0 })
+        }}
+        variant="scrollable"
+      >
+        {['账户管理', '鉴权记录', '操作记录', '系统信息'].map((name) => (
+          <Tab label={name} key={name} />
+        ))}
+      </Tabs>
+      {tab === 3 ? (
+        <Paper className="card" elevation={0}>
+          <h3>生效配置</h3>
+          <p>加速域名：{cfg.public_url}</p>
+          <p>New API：{overview.newapi_url}</p>
+          <p>转发地址：{overview.accelerated_url}</p>
+          <p>
+            开通门槛：{money(cfg.minimum)} · 每美元 {cfg.unit} 额度
+          </p>
+          <p>
+            默认每分钟限额：{overview.rpm || '无限制'} · 归属缓存 {overview.cache_seconds} 秒
+          </p>
+          <p>
+            会话时长：{cfg.session_minutes} 分钟 · 日志保留 {overview.retention} 天
+          </p>
+        </Paper>
+      ) : (
+        <>
+          <div className="row">
+            <span>
+              共 {overview.total} 个账户，已停用 {overview.blocked} 个
+            </span>
+            <TextField
+              size="small"
+              sx={{ width: 235 }}
+              label="搜索账户 ID"
+              value={uid}
+              onChange={(e) => {
+                setUid(e.target.value.replace(/\D/g, ''))
+                setPage(0)
+              }}
+            />
+          </div>
+          <div style={{ height: 560 }}>
+            <DataGrid
+              key={tab}
+              rows={rows.items}
+              columns={cols}
+              getRowId={(r) => r.id ?? r.uid}
+              rowCount={rows.total}
+              loading={busy}
+              localeText={zhCN.components.MuiDataGrid.defaultProps.localeText}
+              paginationMode="server"
+              paginationModel={{ page, pageSize: 20 }}
+              onPaginationModelChange={(m) => setPage(m.page)}
+              pageSizeOptions={[20]}
+              disableRowSelectionOnClick
+              disableColumnSorting
+              disableColumnFilter
+            />
+          </div>
+        </>
+      )}
+      <Dialog open={!!selected} onClose={() => setSelected(undefined)}>
+        {selected && (
+          <>
+            <DialogTitle>
+              {action ? actions[action] : '管理账户'} · {selected.uid}
+            </DialogTitle>
+            <DialogContent>
+              <div className="manage">
+                {!action && selected.base_url && <code>{selected.base_url}</code>}
+                {action ? (
+                  <>
+                    {prompts[action] && <p>{prompts[action]}</p>}
+                    {action === 'limit' && (
+                      <TextField
+                        value={rpm}
+                        label="每分钟最大请求数"
+                        helperText="留空则使用系统默认值。设为 0 则不限制请求数。"
+                        onChange={(e) => setRPM(e.target.value.replace(/\D/g, ''))}
+                      />
+                    )}
+                  </>
+                ) : (
+                  [
+                    selected.blocked ? 'unblock' : 'block',
+                    selected.granted ? 'revoke' : 'grant',
+                    'limit',
+                    ...(selected.base_url ? ['admin_reset'] : []),
+                  ].map((a) => (
+                    <Button variant="outlined" key={a} onClick={() => setAction(a)}>
+                      {actions[a]}
+                    </Button>
+                  ))
+                )}
+              </div>
+            </DialogContent>
+            <DialogActions>
+              <Button onClick={() => setSelected(undefined)}>{action ? '取消' : '关闭'}</Button>
+              {action && (
+                <Button
+                  variant="contained"
+                  color={['block', 'revoke', 'admin_reset'].includes(action) ? 'error' : 'primary'}
+                  disabled={saving}
+                  onClick={submit}
+                >
+                  {action === 'limit' ? '保存设置' : '确认' + actions[action]}
+                </Button>
+              )}
+            </DialogActions>
+          </>
+        )}
+      </Dialog>
+    </section>
+  )
+}

@@ -1,0 +1,16 @@
+# 修改配置后重新启动 app。这里是域名（不含 /v1），两者不能相同。
+public_url: https://fast.example.com
+newapi_url: https://api.example.com
+# 现有的加速 Base URL，必须以 /v1 结尾。它与 newapi_url 应属于同一套 New API。
+accelerated_url: https://upstream.example.com/v1
+quota_per_unit: 500000
+minimum_usage: 100  # 账户累计消费，整数美元；设为 0 免门槛
+reset_cooldown: 24h
+session_ttl: 30m
+identity_ttl: 60s
+newapi_timeout: 8s
+requests_per_minute: 120  # 每个账户所有 Key 合计；0 关闭
+log_retention_days: 30
+secure_cookies: true
+# Compose 内的 Nginx 覆盖 X-Real-IP。独立运行时请收窄到实际代理 IP。
+trusted_proxies: ["172.16.0.0/12", "192.168.0.0/16", "10.0.0.0/8"]

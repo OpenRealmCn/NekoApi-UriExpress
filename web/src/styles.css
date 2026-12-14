@@ -1,0 +1,406 @@
+:root {
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+.frame {
+  --line: #e3e3df;
+  --sub: #626872;
+  --accent: #e44121;
+  --soft: #fff0e8;
+  --land: #e9ebeb;
+  --block: #f0f2f4;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+.dark {
+  --line: #393d45;
+  --sub: #b8beca;
+  --accent: #ff8062;
+  --soft: #4d2c26;
+  --land: #303640;
+  --block: #2c3038;
+}
+.wrap {
+  width: min(1100px, 88vw);
+  margin: 0 auto;
+}
+main {
+  flex: 1;
+}
+a {
+  text-decoration: none;
+  color: inherit;
+}
+header,
+details {
+  border-bottom: 1px solid var(--line);
+}
+nav,
+.row,
+footer,
+.copybox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+nav {
+  height: 76px;
+  font-size: 14px;
+  font-weight: 600;
+}
+nav .logo {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-right: auto;
+  letter-spacing: -1.1px;
+  font-size: 24px;
+  font-weight: 800;
+}
+nav a.active,
+nav a:hover,
+p a,
+.hero span,
+.hero b {
+  color: var(--accent);
+}
+nav .nav-btn {
+  border: 1px solid var(--line);
+  padding: 7px 14px;
+}
+footer {
+  padding: 24px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--sub);
+}
+.hero {
+  display: grid;
+  grid-template-columns: 1.13fr 1fr;
+  gap: 8%;
+  align-items: center;
+  padding: clamp(56px, 9vh, 104px) 0;
+}
+.hero-copy {
+  padding: 12px 0 0;
+}
+.kicker {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+  font-size: 15px;
+  color: var(--sub);
+}
+.account-id,
+.metric-label span {
+  font-size: 14px;
+  color: var(--sub);
+}
+.state {
+  border-radius: 16px;
+  padding: 4px 12px;
+  font-size: 13px;
+  background: var(--soft);
+  color: var(--accent);
+}
+.state.ready {
+  background: #ddf6ea;
+  color: #096a49;
+}
+.card .balance {
+  display: flex;
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+  margin-top: 22px;
+}
+.metric-label {
+  margin: 6px 0 16px;
+}
+.kicker i {
+  width: 28px;
+  height: 3px;
+  background: #f24a26;
+}
+h1,
+h2,
+h3,
+p {
+  margin: 0;
+}
+h1 {
+  font-size: clamp(40px, 4.8vw, 70px);
+  line-height: 1.2;
+  letter-spacing: -0.055em;
+  margin: 20px 0;
+  font-weight: 800;
+}
+h2 {
+  font-size: 26px;
+  letter-spacing: -0.035em;
+  font-weight: 700;
+}
+p {
+  line-height: 1.85;
+  color: var(--sub);
+}
+.hero-copy p {
+  font-size: 17px;
+}
+.train {
+  display: block;
+  width: 106%;
+  margin: 12px 0 0 -6%;
+  height: auto;
+}
+.card.MuiPaper-root {
+  border: 1px solid var(--line);
+  border-radius: 22px;
+  padding: clamp(24px, 3.1vw, 44px);
+  box-shadow:
+    0 12px 50px #28231d09,
+    0 2px 5px #10161a05;
+}
+.key-icon {
+  display: grid;
+  place-items: center;
+  width: 50px;
+  height: 50px;
+  color: var(--accent);
+  background: var(--soft);
+  border-radius: 15px;
+  margin-bottom: 20px;
+}
+.key-icon svg {
+  font-size: 28px;
+  transform: rotate(-40deg);
+}
+.card p {
+  font-size: 15px;
+  margin-top: 6px;
+}
+form {
+  display: grid;
+  gap: 16px;
+  margin: 28px 0 0;
+}
+label {
+  font-size: 14px;
+  font-weight: 600;
+}
+form > label {
+  margin-bottom: -8px;
+}
+form .primary {
+  min-height: 52px;
+  font-size: 16px;
+  margin: 4px 0;
+  background: #e44121;
+  color: white;
+}
+form .primary:hover {
+  background: #c53418;
+}
+.privacy {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  justify-content: center;
+  color: var(--sub);
+  font-size: 13px;
+  margin-top: 16px;
+}
+.faq {
+  display: grid;
+  grid-template-columns: 36% 1fr;
+  border-top: 1px solid var(--line);
+  padding: 42px 0 68px;
+}
+.faq h2 {
+  font-size: 23px;
+  margin-top: 12px;
+}
+summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 0;
+  cursor: pointer;
+  font-weight: 600;
+}
+summary:after {
+  content: '+';
+  font-size: 21px;
+  font-weight: 400;
+}
+details[open] summary:after {
+  content: '−';
+}
+details p {
+  padding-bottom: 22px;
+  font-size: 15px;
+}
+.page {
+  display: grid;
+  gap: 24px;
+  padding: 54px 0 88px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.narrow {
+  max-width: 760px;
+  margin: auto;
+}
+.card h2 {
+  margin-top: 12px;
+}
+.copybox,
+pre {
+  border-radius: 12px;
+  background: var(--block);
+  padding: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.copybox {
+  margin: 20px 0;
+}
+.copybox button {
+  flex-shrink: 0;
+}
+.metrics {
+  display: flex;
+  gap: 12px;
+}
+.metrics > div {
+  flex: 1;
+  border: 1px solid var(--line);
+  padding: 19px;
+  color: var(--sub);
+  font-size: 14px;
+  border-radius: 16px;
+}
+.metrics strong {
+  display: block;
+  font-size: 23px;
+  margin-top: 6px;
+}
+.manage {
+  width: min(380px, 80vw);
+  overflow-wrap: anywhere;
+  display: grid;
+  gap: 16px;
+  padding-top: 10px;
+}
+.admin-login {
+  width: min(430px, 100%);
+  margin: 60px auto;
+}
+@media (max-width: 800px) {
+  .hero {
+    display: flex;
+    flex-direction: column;
+    gap: 28px;
+    align-items: stretch;
+    max-width: 510px;
+    margin: auto;
+    padding: 38px 0;
+  }
+  .hero-copy {
+    position: relative;
+    padding: 0;
+  }
+  .hero-copy p {
+    font-size: 14px;
+  }
+  .train {
+    display: none;
+  }
+  .kicker {
+    font-size: 13px;
+  }
+  .faq {
+    grid-template-columns: 1fr;
+    gap: 14px;
+    padding-top: 18px;
+  }
+  .metrics > div {
+    font-size: 12px;
+    padding: 12px;
+  }
+  .metrics strong {
+    font-size: 18px;
+  }
+  .metrics {
+    gap: 6px;
+  }
+  .wrap {
+    width: 91vw;
+  }
+  nav {
+    height: 64px;
+    gap: 10px;
+    font-size: 13px;
+  }
+  nav .logo {
+    font-size: 20px;
+    gap: 4px;
+  }
+  nav .logo svg {
+    width: 29px;
+  }
+  nav .nav-btn {
+    font-size: 13px;
+    padding: 6px;
+  }
+  nav .MuiButton-startIcon {
+    display: none;
+  }
+  nav .MuiIconButton-root {
+    padding: 3px;
+  }
+  .page {
+    padding: 32px 0;
+  }
+  .copybox,
+  .row {
+    flex-wrap: wrap;
+  }
+  .copybox code {
+    font-size: 13px;
+  }
+  .card.MuiPaper-root {
+    padding: 22px;
+  }
+  .verify .key-icon {
+    float: right;
+    width: 36px;
+    height: 36px;
+    margin-bottom: 0;
+  }
+  .card h2 {
+    margin-top: 4px;
+    font-size: 22px;
+  }
+  .card p {
+    font-size: 14px;
+  }
+  h1 {
+    font-size: 37px;
+    margin: 14px 0;
+  }
+}
+@media (max-width: 370px) {
+  nav .logo svg {
+    display: none;
+  }
+  nav {
+    gap: 6px;
+  }
+  .metrics {
+    flex-direction: column;
+  }
+}

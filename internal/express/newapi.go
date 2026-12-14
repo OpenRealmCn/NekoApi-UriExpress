@@ -1,0 +1,127 @@
+package express
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"regexp"
+	"time"
+)
+
+var (
+	errInvalid    = errors.New("密钥验证失败。请检查密钥是否完整，并确认密钥在有效期内且已启用。")
+	errDenied     = errors.New("当前密钥没有访问权限。请在 New API 中检查账户状态和 IP 白名单。")
+	errUnverified = errors.New("暂时无法确认密钥所属的账户。若为新密钥，请先使用该密钥在 New API 完成一次调用，再重新验证。")
+	errNewAPI     = errors.New("暂时无法从 New API 获取账户信息，请稍后重试。")
+	validKey      = regexp.MustCompile(`^sk-[a-zA-Z0-9_]{6,256}$`)
+)
+
+type Identity struct {
+	UID     int64  `json:"uid"`
+	Used    *int64 `json:"used,omitempty"`
+	Expires int64  `json:"expires,omitempty"`
+}
+
+type NewAPI struct {
+	origin string
+	client *http.Client
+}
+
+func newAPI(c Config) *NewAPI {
+	return &NewAPI{c.NewAPIURL, &http.Client{Timeout: c.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+}
+
+// Only send a bearer credential to the configured origin, never to redirect targets.
+func (n *NewAPI) get(ctx context.Context, path, key string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, n.origin+path, nil)
+	if err != nil {
+		return errNewAPI
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Accept", "application/json")
+	resp, err := n.client.Do(req)
+	if err != nil {
+		return errNewAPI
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case 401:
+		return errInvalid
+	case 403:
+		return errDenied
+	case 200:
+		if out == nil {
+			return nil
+		}
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		if err != nil || json.Unmarshal(body, out) != nil {
+			return errNewAPI
+		}
+		return nil
+	default:
+		return errNewAPI
+	}
+}
+
+func (n *NewAPI) Lookup(ctx context.Context, key string) (Identity, error) {
+	var id Identity
+	if !validKey.MatchString(key) {
+		return id, errInvalid
+	}
+	var usage struct {
+		Code    bool `json:"code"`
+		Success bool `json:"success"`
+		Data    *struct {
+			UserID    int64 `json:"user_id"`
+			Expires   int64 `json:"expires_at"`
+			UserQuota struct {
+				TotalUsed *int64 `json:"total_used"`
+			} `json:"user_quota"`
+		} `json:"data"`
+	}
+	if err := n.get(ctx, "/api/usage/token/", key, &usage); err != nil {
+		return id, err
+	}
+	if (!usage.Code && !usage.Success) || usage.Data == nil {
+		return id, errNewAPI
+	}
+	id = Identity{UID: usage.Data.UserID, Used: usage.Data.UserQuota.TotalUsed, Expires: usage.Data.Expires}
+	if id.Expires > 0 && id.Expires <= time.Now().Unix() {
+		return Identity{}, errInvalid
+	}
+	if id.Used != nil && *id.Used < 0 {
+		return Identity{}, errNewAPI
+	}
+	// Read-only usage and log endpoints may accept exhausted keys. The models
+	// route runs New API's relay authorization without generating content.
+	if err := n.get(ctx, "/v1/models", key, nil); err != nil {
+		return Identity{}, err
+	}
+	if id.UID > 0 {
+		return id, nil
+	}
+	var logs struct {
+		Success bool `json:"success"`
+		Data    []struct {
+			UID int64 `json:"user_id"`
+		} `json:"data"`
+	}
+	if err := n.get(ctx, "/api/log/token", key, &logs); err != nil {
+		return Identity{}, err
+	}
+	if !logs.Success {
+		return Identity{}, errNewAPI
+	}
+	for _, entry := range logs.Data {
+		if entry.UID <= 0 || (id.UID != 0 && id.UID != entry.UID) {
+			return Identity{}, errUnverified
+		}
+		id.UID = entry.UID
+	}
+	if id.UID <= 0 {
+		return Identity{}, errUnverified
+	}
+	return id, nil
+}

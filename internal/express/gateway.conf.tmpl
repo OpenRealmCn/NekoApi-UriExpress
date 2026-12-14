@@ -1,0 +1,92 @@
+map $http_upgrade $uri_connection {
+    default close;
+    websocket upgrade;
+    '' '';
+}
+upstream uri_relay {
+    zone relay 64k;
+    resolver 127.0.0.11 valid=60s ipv6=off;
+    server {{.Hostname}}:{{.Port}} resolve;
+    keepalive 64;
+}
+upstream uri_app {
+    zone app 64k;
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    server app:8080 resolve;
+    keepalive 32;
+}
+server {
+    listen 8081;
+    access_log off;
+    server_tokens off;
+    client_max_body_size 128m;
+    # Only published on localhost. The outer HTTPS ingress overwrites X-Real-IP.
+    set_real_ip_from 172.16.0.0/12;
+    set_real_ip_from 192.168.0.0/16;
+    set_real_ip_from 10.0.0.0/8;
+    real_ip_header X-Real-IP;
+    location / {
+        proxy_pass http://uri_app;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Host $host;
+        proxy_set_header X-Gateway-Secret "";
+    }
+    location ^~ /internal/ { return 404; }
+    location ~ "^/[a-f0-9]{32}/v1/" {
+        auth_request /_verify;
+        auth_request_set $verdict $upstream_status;
+        auth_request_set $relay_path $upstream_http_x_relay_uri;
+        auth_request_set $relay_auth $upstream_http_x_relay_authorization;
+        auth_request_set $relay_protocols $upstream_http_x_relay_protocols;
+        error_page 500 = @verify_error;
+
+        proxy_pass {{.Scheme}}://uri_relay$relay_path;
+        proxy_http_version 1.1;
+        proxy_ssl_server_name on;
+        proxy_ssl_name {{.Hostname}};
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_ssl_verify_depth 4;
+        proxy_set_header Host {{.Host}};
+        proxy_set_header Authorization $relay_auth;
+        proxy_set_header Sec-WebSocket-Protocol $relay_protocols;
+        proxy_set_header Connection $uri_connection;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header X-Api-Key "";
+        proxy_set_header X-Goog-Api-Key "";
+        proxy_set_header Mj-Api-Secret "";
+        proxy_set_header X-Gateway-Secret "";
+        proxy_set_header X-Original-URI "";
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Cookie "";
+        proxy_hide_header Set-Cookie;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_cache off;
+        proxy_next_upstream off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        add_header Cache-Control "no-store" always;
+    }
+    location @verify_error {
+        if ($verdict = 429) { return 429; }
+        if ($verdict = 404) { return 404; }
+        if ($verdict = 400) { return 400; }
+        return 503;
+    }
+    location = /_verify {
+        internal;
+        proxy_pass http://uri_app/internal/auth;
+        proxy_pass_request_body off;
+        proxy_pass_request_headers off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Original-URI $request_uri;
+        proxy_set_header X-Gateway-Secret "{{.Secret}}";
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header X-Api-Key $http_x_api_key;
+        proxy_set_header X-Goog-Api-Key $http_x_goog_api_key;
+        proxy_set_header Sec-WebSocket-Protocol $http_sec_websocket_protocol;
+        proxy_set_header Mj-Api-Secret $http_mj_api_secret;
+    }
+}

@@ -1,0 +1,9 @@
+.env
+config.yaml
+web/node_modules/
+web/dist/
+*.exe
+.cache/
+*.log
+coverage.out
+deploy/*.local.*
