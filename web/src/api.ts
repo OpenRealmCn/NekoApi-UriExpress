@@ -43,6 +43,7 @@ export type Settings = {
   tiers: Tier[]
 }
 export type SettingsInfo = {
+  trusted_upstreams: Pick<Settings, 'newapi_url' | 'accelerated_url'>[]
   internal_http_origin: string
   revision: number
   custom: boolean
@@ -62,7 +63,7 @@ export type Profile = {
   next_reset: string | null
 }
 export type Stats = { total: number; passed: number; latency: number }
-export type Me = { profile: Profile; stats: Stats }
+export type Me = { profile: Profile; stats: Stats | null }
 export type Overview = {
   stats: Stats
   total: number

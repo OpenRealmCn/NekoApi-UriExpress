@@ -72,11 +72,11 @@ func (s *Service) consume(ctx context.Context, a Account, m *Membership, now tim
 		minute_count = CASE WHEN minute_window = ? THEN minute_count + 1 ELSE 1 END,
 		day_count = CASE WHEN day_window = ? THEN day_count + 1 ELSE 1 END,
 		minute_window = ?, day_window = ?
-		WHERE uid = ? AND route = ? AND blocked = ?
+		WHERE uid = ? AND route = ? AND blocked = ? AND policy_version = ?
 		AND minute_window <= ? AND day_window <= ?
 		AND (? = 0 OR minute_window < ? OR minute_count < ?)
 		AND (? = 0 OR day_window < ? OR day_count < ?)`,
-		minute, day, minute, day, a.UID, *a.Route, false, minute, day,
+		minute, day, minute, day, a.UID, *a.Route, false, a.PolicyVersion, minute, day,
 		m.RPM, minute, m.RPM, m.Daily, day, m.Daily)
 	if result.Error != nil || result.RowsAffected == 1 {
 		return 0, result.Error
@@ -87,6 +87,9 @@ func (s *Service) consume(ctx context.Context, a Account, m *Membership, now tim
 	}
 	if current.Blocked {
 		return 0, errBlocked
+	}
+	if current.PolicyVersion != a.PolicyVersion {
+		return 0, errDenied
 	}
 	until := (minute + 1) * 60
 	if m.Daily > 0 && current.DayWindow == day && current.DayCount >= m.Daily {

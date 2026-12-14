@@ -15,24 +15,34 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+type UpstreamPair struct {
+	NewAPIURL      string `yaml:"newapi_url" json:"newapi_url"`
+	AcceleratedURL string `yaml:"accelerated_url" json:"accelerated_url"`
+}
+
 type Config struct {
-	Branding       Branding      `yaml:"branding"`
-	InternalOrigin string        `yaml:"internal_http_origin"`
-	PublicURL      string        `yaml:"public_url"`
-	NewAPIURL      string        `yaml:"newapi_url"`
-	AcceleratedURL string        `yaml:"accelerated_url"`
-	QuotaPerUnit   int64         `yaml:"quota_per_unit"`
-	Minimum        int64         `yaml:"minimum_usage"`
-	ResetCooldown  time.Duration `yaml:"reset_cooldown"`
-	SessionTTL     time.Duration `yaml:"session_ttl"`
-	IdentityTTL    time.Duration `yaml:"identity_ttl"`
-	Timeout        time.Duration `yaml:"newapi_timeout"`
-	RPM            int           `yaml:"requests_per_minute"`
-	DailyLimit     int64         `yaml:"daily_request_limit"`
-	HigherTiers    []Tier        `yaml:"vip_tiers"`
-	Retention      int           `yaml:"log_retention_days"`
-	SecureCookies  bool          `yaml:"secure_cookies"`
-	Proxies        []string      `yaml:"trusted_proxies"`
+	AccountRealm   string         `yaml:"account_realm"`
+	Upstreams      []UpstreamPair `yaml:"trusted_upstreams"`
+	GatewayIngress []string       `yaml:"gateway_ingress"`
+	GatewayOnly    bool           `yaml:"-"`
+	LocalHTTP      bool           `yaml:"allow_local_http"`
+	Branding       Branding       `yaml:"branding"`
+	InternalOrigin string         `yaml:"internal_http_origin"`
+	PublicURL      string         `yaml:"public_url"`
+	NewAPIURL      string         `yaml:"newapi_url"`
+	AcceleratedURL string         `yaml:"accelerated_url"`
+	QuotaPerUnit   int64          `yaml:"quota_per_unit"`
+	Minimum        int64          `yaml:"minimum_usage"`
+	ResetCooldown  time.Duration  `yaml:"reset_cooldown"`
+	SessionTTL     time.Duration  `yaml:"session_ttl"`
+	IdentityTTL    time.Duration  `yaml:"identity_ttl"`
+	Timeout        time.Duration  `yaml:"newapi_timeout"`
+	RPM            int            `yaml:"requests_per_minute"`
+	DailyLimit     int64          `yaml:"daily_request_limit"`
+	HigherTiers    []Tier         `yaml:"vip_tiers"`
+	Retention      int            `yaml:"log_retention_days"`
+	SecureCookies  bool           `yaml:"secure_cookies"`
+	Proxies        []string       `yaml:"trusted_proxies"`
 }
 
 func LoadConfig(name string) (Config, error) {
@@ -47,11 +57,54 @@ func LoadConfig(name string) (Config, error) {
 	if err = dec.Decode(&c); err != nil {
 		return c, err
 	}
+	if c.AccountRealm == "" {
+		c.AccountRealm = strings.ToLower(c.NewAPIURL)
+	}
+	if len(c.AccountRealm) > 255 || strings.TrimSpace(c.AccountRealm) == "" {
+		return c, errors.New("account_realm 应为稳定的账户库标识，最多 255 字节")
+	}
+	if _, err := c.ingressPeers(); err != nil {
+		return c, err
+	}
+	for _, pair := range c.Upstreams {
+		check := c
+		check.NewAPIURL, check.AcceleratedURL = pair.NewAPIURL, pair.AcceleratedURL
+		if err := check.validate(); err != nil {
+			return c, fmt.Errorf("trusted_upstreams: %w", err)
+		}
+	}
 	return c, c.validate()
+}
+
+func (c Config) ingressPeers() ([]string, error) {
+	var peers []string
+	for _, raw := range c.GatewayIngress {
+		ip, err := netip.ParseAddr(raw)
+		if err != nil || ip.Zone() != "" || ip.IsUnspecified() {
+			return nil, errors.New("gateway_ingress 仅允许直接连接网关的反向代理 IP")
+		}
+		peers = append(peers, ip.Unmap().String())
+	}
+	return peers, nil
+}
+
+// The deployment file owns the trust boundary. A live setting may only
+// select an approved pair for this same identity provider.
+func (c Config) pairs() []UpstreamPair {
+	out := []UpstreamPair{{c.NewAPIURL, c.AcceleratedURL}}
+	if c.InternalOrigin != "" {
+		out = append(out, UpstreamPair{c.NewAPIURL, c.InternalOrigin + "/v1"},
+			UpstreamPair{c.InternalOrigin, c.InternalOrigin + "/v1"})
+	}
+	return append(out, c.Upstreams...)
 }
 
 var originHost = regexp.MustCompile(`^[a-zA-Z0-9.-]+(:[0-9]{1,5})?$`)
 var dockerOrigin = regexp.MustCompile(`^http://[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}:[1-9][0-9]{0,4}$`)
+
+func (c Config) usesExampleRelay() bool {
+	return strings.EqualFold(c.AcceleratedURL, "https://upstream.example.com/v1")
+}
 
 func (c Config) validate() error {
 	if err := c.Branding.validate(); err != nil {
@@ -96,7 +149,7 @@ func (c Config) validate() error {
 				return fmt.Errorf("%s：端口必须在 1 到 65535 之间。", site.label)
 			}
 		}
-		if u.Scheme == "https" || (u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1")) {
+		if u.Scheme == "https" || (c.LocalHTTP && u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1")) {
 			continue
 		}
 		if !site.upstream || u.Scheme != "http" || !dockerOrigin.MatchString(raw) {

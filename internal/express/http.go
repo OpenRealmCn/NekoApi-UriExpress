@@ -1,6 +1,7 @@
 package express
 
 import (
+	"crypto/subtle"
 	"io/fs"
 	"net/http"
 	"strconv"
@@ -18,6 +19,15 @@ func (s *Service) Handler(assets fs.FS) (http.Handler, error) {
 	}
 	r.Use(gin.CustomRecoveryWithWriter(nil, func(c *gin.Context, _ any) { fail(c, 500, "服务异常") }))
 	r.Use(func(c *gin.Context) {
+		path := c.Request.URL.Path
+		if s.cfg.GatewayOnly && path != "/healthz" && path != "/internal/auth" {
+			if subtle.ConstantTimeCompare([]byte(c.GetHeader("X-UriExpress-Peer")), []byte(peerToken(s.gateway))) != 1 {
+				c.AbortWithStatus(403)
+				return
+			}
+			c.Set("viaGateway", true)
+		}
+		c.Request.Header.Del("X-UriExpress-Peer")
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Header("X-Frame-Options", "DENY")
 		c.Header("Referrer-Policy", "no-referrer")
@@ -61,9 +71,10 @@ func (s *Service) Handler(assets fs.FS) (http.Handler, error) {
 	u := r.Group("/api/user", s.protected("user"))
 	u.POST("/logout", s.logout("user"))
 	u.GET("/me", s.me)
-	u.POST("/reset", s.me)
+	u.POST("/reset", func(c *gin.Context) { fail(c, 403, "仅管理员可以重置账户地址。") })
 	a := r.Group("/api/admin", s.protected("admin"))
 	a.POST("/logout", s.logout("admin"))
+	a.POST("/password", s.rotatePassword)
 	a.GET("/overview", s.overview)
 	a.GET("/settings", s.adminSettings)
 	a.POST("/settings", s.saveSettings)
@@ -91,21 +102,32 @@ func (s *Service) me(c *gin.Context) {
 	v := c.MustGet("session").(session)
 	ctx := c.Request.Context()
 	var a Account
-	var err error
-	if c.Request.Method == "POST" {
-		a, err = s.change(ctx, Identity{UID: v.UID}, "reset", nil)
-	} else {
-		err = s.db.WithContext(ctx).First(&a, "uid = ?", v.UID).Error
-		if err == nil && a.Route == nil && a.eligible(cfg.Config) {
-			a, err = s.change(ctx, Identity{UID: v.UID}, "issue", nil)
-		}
-	}
+	err := s.db.WithContext(ctx).First(&a, "uid = ?", v.UID).Error
 	if err != nil {
 		problem(c, err)
 		return
 	}
 	if a.Blocked {
 		problem(c, errBlocked)
+		return
+	}
+	if v.Version != a.SessionVersion {
+		fail(c, 401, "账户会话已失效，请重新登录")
+		return
+	}
+	if a.Route == nil && a.eligible(cfg.Config) {
+		a, err = s.change(ctx, Identity{UID: v.UID}, "issue", nil)
+		if err != nil {
+			problem(c, err)
+			return
+		}
+		if v.Version != a.SessionVersion {
+			fail(c, 401, "账户会话已失效，请重新登录")
+			return
+		}
+	}
+	if !v.CanRead {
+		c.JSON(200, gin.H{"profile": cfg.profile(a, false), "stats": nil})
 		return
 	}
 	stats, err := s.stats(c, v.UID)
@@ -192,7 +214,8 @@ func (s *Service) update(c *gin.Context) {
 		fail(c, 400, "无效操作")
 		return
 	}
-	a, err := s.change(c.Request.Context(), Identity{UID: uid}, in.Action, in.RPM)
+	actor := c.MustGet("session").(session)
+	a, err := s.changeAs(c.Request.Context(), Identity{UID: uid}, in.Action, in.RPM, actor.UID)
 	if err != nil {
 		problem(c, err)
 		return

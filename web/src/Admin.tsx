@@ -20,6 +20,9 @@ import Metrics from './Stats'
 import { logout } from './User'
 
 const actions: Record<string, string> = {
+  admin_login: '管理员登录',
+  password_change: '修改管理员密码',
+  settings_verify: '设置身份验证',
   bind: '验证账户',
   issue: '开通地址',
   settings_save: '更新系统设置',
@@ -43,6 +46,8 @@ const prompts: Record<string, string> = {
 type LogRow = {
   id: number
   uid: number
+  actor_id: number
+  detail: string
   action: string
   status: number
   created_at: string
@@ -50,6 +55,49 @@ type LogRow = {
   latency_ms: number
 }
 type Row = Partial<Profile & LogRow> & { uid: number }
+
+function PasswordDialog({ close, expired }: { close: () => void; expired: (error: Error) => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  return (
+    <Dialog open onClose={() => !busy && close()} maxWidth="xs" fullWidth>
+      <form onSubmit={async (event) => {
+        event.preventDefault()
+        const data = new FormData(event.currentTarget)
+        if (data.get('new_password') !== data.get('confirm')) {
+          setError('两次输入的新密码不一致。')
+          return
+        }
+        setBusy(true)
+        setError('')
+        try {
+          await api('admin/password', {
+            current_password: data.get('current_password'),
+            new_password: data.get('new_password'),
+          })
+          location.replace('/admin')
+        } catch (e) {
+          if (e instanceof Failure && e.status === 401) expired(e)
+          else setError((e as Error).message)
+          setBusy(false)
+        }
+      }}>
+        <DialogTitle>修改管理员密码</DialogTitle>
+        <DialogContent>
+          <p>保存后，所有设备都需要重新登录管理后台。</p>
+          <TextField margin="normal" required label="当前密码" name="current_password" type="password" autoComplete="current-password" />
+          <TextField margin="normal" required label="新密码" name="new_password" type="password" autoComplete="new-password" helperText="请使用至少 12 个字符。" slotProps={{ htmlInput: { minLength: 12 } }} />
+          <TextField margin="normal" required label="确认新密码" name="confirm" type="password" autoComplete="new-password" />
+          {error && <Alert severity="error">{error}</Alert>}
+        </DialogContent>
+        <DialogActions>
+          <Button disabled={busy} onClick={close}>取消</Button>
+          <Button disabled={busy} type="submit" variant="contained">保存并重新登录</Button>
+        </DialogActions>
+      </form>
+    </Dialog>
+  )
+}
 
 function Login({ done, message }: { done: () => void; message: string }) {
   const [error, setError] = useState(message)
@@ -98,6 +146,7 @@ export default function Admin({ cfg }: { cfg: Config }) {
   const [action, setAction] = useState('')
   const [rpm, setRPM] = useState('')
   const [saving, setSaving] = useState(false)
+  const [changingPassword, setChangingPassword] = useState(false)
   const refresh = () => setVersion((v) => v + 1)
   const fail = (e: Error) => {
     if (e instanceof Failure && e.status === 401) {
@@ -107,6 +156,7 @@ export default function Admin({ cfg }: { cfg: Config }) {
         setError('登录已过期，请重新登录。')
       }
       setSelected(undefined)
+      setChangingPassword(false)
       setRows({ items: [], total: 0 })
       setOverview(null)
     } else setError(e.message)
@@ -223,6 +273,10 @@ export default function Admin({ cfg }: { cfg: Config }) {
       : [
           { field: 'action', headerName: '操作', width: 155, valueFormatter: (v: string) => actions[v] || v },
           { field: 'resource', headerName: '接口', width: 160 },
+          ...(tab === 2 ? [
+            { field: 'actor_id', headerName: '管理员 ID', width: 120, valueFormatter: (id: number) => id || '—' },
+            { field: 'detail', headerName: '变更内容', width: 300 },
+          ] : []),
           { field: 'status', headerName: '状态码' },
           { field: 'latency_ms', headerName: '耗时 (ms)' },
           { field: 'created_at', headerName: '时间', minWidth: 185, flex: 1, valueFormatter: date },
@@ -251,6 +305,7 @@ export default function Admin({ cfg }: { cfg: Config }) {
         <h2>管理后台</h2>
         <div>
           {tab !== 3 && <Button onClick={refresh}>刷新</Button>}
+          <Button onClick={() => setChangingPassword(true)}>修改密码</Button>
           <Button color="inherit" onClick={() => logout('admin').catch(fail)}>
             退出登录
           </Button>
@@ -310,6 +365,7 @@ export default function Admin({ cfg }: { cfg: Config }) {
           </div>
         </>
       )}
+      {changingPassword && <PasswordDialog close={() => setChangingPassword(false)} expired={fail} />}
       <Dialog open={!!selected} onClose={() => setSelected(undefined)}>
         {selected && (
           <>

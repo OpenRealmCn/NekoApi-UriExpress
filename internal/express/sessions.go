@@ -1,6 +1,7 @@
 package express
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -14,8 +15,11 @@ import (
 )
 
 type session struct {
-	UID     int64 `json:"uid"`
-	CanRead bool  `json:"quota"`
+	UID      int64  `json:"uid"`
+	CanRead  bool   `json:"quota"`
+	Version  uint64 `json:"version"`
+	ProofKey string `json:"proof_key,omitempty"`
+	Proof    string `json:"proof,omitempty"`
 }
 
 func fail(c *gin.Context, status int, message string) {
@@ -23,6 +27,9 @@ func fail(c *gin.Context, status int, message string) {
 }
 func problem(c *gin.Context, e error) {
 	switch {
+	case errors.Is(e, errBusy):
+		c.Header("Retry-After", "1")
+		fail(c, 429, e.Error())
 	case errors.Is(e, errInvalid):
 		fail(c, 401, e.Error())
 	case errors.Is(e, errBlocked), errors.Is(e, errDenied), errors.Is(e, errUnverified):
@@ -38,6 +45,17 @@ func problem(c *gin.Context, e error) {
 	}
 }
 
+func (s *Service) checkProof(ctx context.Context, v session) error {
+	proof, err := s.cache.Get(ctx, v.ProofKey).Result()
+	if err != nil && err != redis.Nil {
+		return err
+	}
+	if v.Proof == "" || proof != v.Proof {
+		return errInvalid
+	}
+	return nil
+}
+
 func (s *Service) startSession(c *gin.Context, role string, v session, expires int64) {
 	raw, _ := json.Marshal(v)
 	sid := token(32)
@@ -51,6 +69,13 @@ func (s *Service) startSession(c *gin.Context, role string, v session, expires i
 		return
 	}
 	ctx := c.Request.Context()
+	if role == "user" {
+		// A concurrent rejection may have arrived while binding the account.
+		if err := s.checkProof(ctx, v); err != nil {
+			problem(c, err)
+			return
+		}
+	}
 	if err := s.cache.Set(ctx, s.digest(role+":"+sid), raw, ttl).Err(); err != nil {
 		problem(c, err)
 		return
@@ -77,8 +102,26 @@ func (s *Service) protected(role string) gin.HandlerFunc {
 			return
 		}
 		var v session
-		if json.Unmarshal(raw, &v) != nil || v.UID <= 0 {
+		if json.Unmarshal(raw, &v) != nil || v.UID <= 0 || v.Version == 0 {
 			fail(c, 401, "会话已过期，请重新登录")
+			return
+		}
+		if role == "admin" {
+			var a Admin
+			if err := s.db.WithContext(c.Request.Context()).Select("id", "version").First(&a, v.UID).Error; err != nil {
+				problem(c, err)
+				return
+			}
+			if v.Version != a.Version {
+				fail(c, 401, "管理员会话已失效，请重新登录")
+				return
+			}
+		} else if err := s.checkProof(c.Request.Context(), v); err != nil {
+			if errors.Is(err, errInvalid) {
+				fail(c, 401, "密钥验证已失效，请重新登录")
+			} else {
+				problem(c, err)
+			}
 			return
 		}
 		c.Set("session", v)
@@ -120,22 +163,38 @@ func (s *Service) login(role string) gin.HandlerFunc {
 				problem(c, err)
 				return
 			}
-			if subtle.ConstantTimeCompare(a.Hash, passwordHash(in.Password, a.Salt)) != 1 || in.Username != a.Name {
+			hash, err := s.hash(in.Password, a.Salt)
+			if err != nil {
+				problem(c, err)
+				return
+			}
+			if subtle.ConstantTimeCompare(a.Hash, hash) != 1 || in.Username != a.Name {
+				s.auditAdmin(c, "admin_login", 401, 0)
 				fail(c, 401, "用户名或密码不正确")
 				return
 			}
-			s.startSession(c, role, session{UID: int64(a.ID)}, 0)
+			s.startSession(c, role, session{UID: int64(a.ID), Version: a.Version}, 0)
+			s.auditAdmin(c, "admin_login", c.Writer.Status(), int64(a.ID))
 			return
 		}
-		id, err := s.lookup(ctx, cfg, strings.TrimSpace(in.Key), true)
+		key := strings.TrimSpace(in.Key)
+		id, err := s.lookup(ctx, cfg, key, true, "")
 		if err != nil {
 			problem(c, err)
 			return
 		}
-		if _, err = s.change(ctx, id, "bind", nil); err != nil {
+		s.policyMu.RLock()
+		defer s.policyMu.RUnlock()
+		if s.active.Load() != cfg {
+			problem(c, errStale)
+			return
+		}
+		a, err := s.change(ctx, id, "bind", nil)
+		if err != nil {
 			problem(c, err)
 			return
 		}
-		s.startSession(c, role, session{UID: id.UID, CanRead: id.Used != nil}, id.Expires)
+		s.startSession(c, role, session{UID: id.UID, CanRead: id.Used != nil, Version: a.SessionVersion,
+			ProofKey: s.digest("proof:" + key), Proof: id.proof}, id.Expires)
 	}
 }

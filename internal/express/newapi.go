@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -22,6 +23,7 @@ type Identity struct {
 	UID     int64  `json:"uid"`
 	Used    *int64 `json:"used,omitempty"`
 	Expires int64  `json:"expires,omitempty"`
+	proof   string // only returned by a live lookup; never serialized in the identity cache
 }
 
 type NewAPI struct {
@@ -36,7 +38,7 @@ func newAPI(c Config) *NewAPI {
 // Only send a bearer credential to the configured origin, never to redirect targets.
 func (n *NewAPI) get(ctx context.Context, path, key string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, n.origin+path, nil)
-	if err != nil {
+	if err != nil || strings.EqualFold(req.URL.Hostname(), "api.example.com") {
 		return errNewAPI
 	}
 	req.Header.Set("Authorization", "Bearer "+key)

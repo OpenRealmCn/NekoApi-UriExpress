@@ -56,10 +56,10 @@ func TestMembershipAndSharedWindows(t *testing.T) {
 	// A reset, an unlimited personal RPM and a new minute must not replenish
 	// the day allowance. Rejected requests must not use the remaining slot.
 	zero := 0
-	if _, err = s.change(t.Context(), Identity{UID: a.UID}, "limit", &zero); err != nil {
+	if _, err = s.changeAs(t.Context(), Identity{UID: a.UID}, "limit", &zero, 1); err != nil {
 		t.Fatal(err)
 	}
-	a, err = s.change(t.Context(), Identity{UID: a.UID}, "reset", nil)
+	a, err = s.changeAs(t.Context(), Identity{UID: a.UID}, "admin_reset", nil, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +129,8 @@ func TestSettingsAndGateway(t *testing.T) {
 	post("settings", update, 403)
 	secure := true
 	v.SecureCookies = &secure
+	v.AcceleratedURL = "https://unapproved.example.com/v1"
+	post("settings", update, 400)
 	v.AcceleratedURL = "https://next.example.com:8443/v1"
 	post("settings", update, 403)
 	update["password"] = "password-test"

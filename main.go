@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/tls"
 	"embed"
+	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
@@ -67,6 +69,22 @@ func redisOptions() *redis.Options {
 	return opts
 }
 
+func checkRedis(ctx context.Context, cache *redis.Client) error {
+	err := cache.Ping(ctx).Err()
+	switch {
+	case err == nil:
+		return nil
+	case redis.HasErrorPrefix(err, "NOAUTH") && cache.Options().Password == "":
+		return errors.New("Redis NOAUTH：实例要求认证，app 未收到 REDIS_PASSWORD。请在 .env 填写该实例的密码并重建 app 容器")
+	case redis.HasErrorPrefix(err, "WRONGPASS"):
+		return errors.New("Redis WRONGPASS：实例拒绝了凭据。请核对 REDIS_ADDR、REDIS_USERNAME 和 REDIS_PASSWORD，使用默认用户时用户名可留空")
+	case redis.IsAuthError(err):
+		return errors.New("Redis 认证失败，请检查 REDIS_ADDR、REDIS_USERNAME 和 REDIS_PASSWORD")
+	default:
+		return fmt.Errorf("Redis 启动检查失败：%w", err)
+	}
+}
+
 func main() {
 	file := flag.String("config", "config.yaml", "YAML configuration")
 	gateway := flag.Bool("nginx", false, "render the gateway configuration")
@@ -76,11 +94,15 @@ func main() {
 		log.Fatal(err)
 	}
 	if *gateway {
+		if peer := os.Getenv("GATEWAY_BRIDGE_IP"); peer != "" && cfg.GatewayIngress == nil {
+			cfg.GatewayIngress = []string{peer}
+		}
 		if err = express.RenderGateway(os.Stdout, cfg, required("GATEWAY_SECRET")); err != nil {
 			log.Fatal(err)
 		}
 		return
 	}
+	cfg.GatewayOnly = enabled("GATEWAY_ONLY")
 	dsn := driver.NewConfig()
 	dsn.Net = "tcp"
 	dsn.Addr = required("MYSQL_ADDR")
@@ -108,7 +130,7 @@ func main() {
 	conn.SetConnMaxLifetime(5 * time.Minute)
 	cache := redis.NewClient(redisOptions())
 	defer cache.Close()
-	if err = cache.Ping(context.Background()).Err(); err != nil {
+	if err = checkRedis(context.Background(), cache); err != nil {
 		log.Fatal(err)
 	}
 	s, err := express.New(db, cache, cfg, required("GATEWAY_SECRET"), required("HMAC_SECRET"), os.Getenv("INITIAL_ADMIN_USERNAME"), os.Getenv("INITIAL_ADMIN_PASSWORD"))

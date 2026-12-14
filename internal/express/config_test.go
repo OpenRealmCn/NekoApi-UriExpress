@@ -12,6 +12,14 @@ func TestExampleConfig(t *testing.T) {
 	if err != nil || c.threshold() != 50000000 || c.ResetCooldown != 24*time.Hour {
 		t.Fatalf("%+v %v", c, err)
 	}
+	var out bytes.Buffer
+	if err := RenderGateway(&out, c, strings.Repeat("k", 32)); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "upstream.example.com") || strings.Contains(out.String(), "upstream uri_relay") ||
+		!strings.Contains(out.String(), "server app:8080 resolve;") {
+		t.Fatal("the sample configuration must resolve only the application, not the placeholder")
+	}
 }
 
 func TestGatewayTarget(t *testing.T) {

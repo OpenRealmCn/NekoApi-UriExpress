@@ -3,6 +3,6 @@ services:
     environment:
       REDIS_ADDR: ${REDIS_ADDR:?Set REDIS_ADDR to the remote Redis host:port}
       REDIS_USERNAME: ${REDIS_USERNAME:-}
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD for the remote Redis account}
       REDIS_DB: ${REDIS_DB:-0}
-      REDIS_TLS: ${REDIS_TLS:-false}
+      REDIS_TLS: ${REDIS_TLS:-true}

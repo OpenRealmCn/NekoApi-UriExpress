@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
-cd "$(dirname "$0")/.."
+cd -P "$(dirname "$0")/.."
 image=${1:?usage: sudo sh deploy/enable-updates.sh ghcr.io/owner/uriexpress:latest}
-case "$image" in *[!a-z0-9./:_-]*) echo "Invalid image name" >&2; exit 1;; esac
+case "$image" in *[!a-z0-9./@:_-]*) echo "Invalid image name" >&2; exit 1;; esac
 case "$PWD" in *[!a-zA-Z0-9./_-]*) echo "Use a simple deployment path such as /opt/uriexpress" >&2; exit 1;; esac
 sh deploy/update.sh "$image"
 cat >/etc/systemd/system/uriexpress-update.service <<EOF

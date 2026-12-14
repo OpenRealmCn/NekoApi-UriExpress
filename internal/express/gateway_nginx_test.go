@@ -1,0 +1,185 @@
+package express
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Optional local integration check for hosts without a Docker daemon. All
+// listeners are loopback-only, and the credential and services are fixtures.
+func TestNginxRelay(t *testing.T) {
+	bin := os.Getenv("TEST_NGINX")
+	if bin == "" {
+		t.Skip("set TEST_NGINX to a local nginx binary to test the rendered gateway")
+	}
+	s, h := fixture(t)
+	s.cfg.GatewayOnly = true
+	app := httptest.NewServer(h)
+	defer app.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sk-userAAAA" || r.Header.Get("Cookie") != "" ||
+			r.Header.Get("X-UriExpress-Peer") != "" || r.Header.Get("X-Gateway-Secret") != "" {
+			w.WriteHeader(403)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/chat/completions":
+			if n, err := io.Copy(io.Discard, r.Body); err != nil || n != 8192 {
+				w.WriteHeader(400)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: fixture\n\n")
+		case "/v1/files/fixture":
+			w.Header().Set("Content-Type", "text/html")
+			w.Header().Set("Content-Disposition", "inline")
+			w.Header().Set("Set-Cookie", "test=fixture")
+			w.Header().Set("X-Accel-Redirect", "/healthz")
+			fmt.Fprint(w, "<p>fixture</p>")
+		default:
+			upstream(w, r)
+		}
+	}))
+	defer origin.Close()
+	s.cfg.NewAPIURL, s.cfg.AcceleratedURL = origin.URL, origin.URL+"/v1"
+	s.activate(s.cfg, SettingsRow{Revision: 1})
+	var rendered bytes.Buffer
+	if err := RenderGateway(&rendered, s.cfg, s.gateway); err != nil {
+		t.Fatal(err)
+	}
+	addr, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listen := addr.Addr().String()
+	addr.Close()
+	dir := t.TempDir()
+	for _, sub := range []string{"logs", "temp"} {
+		if err := os.Mkdir(filepath.Join(dir, sub), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text := strings.NewReplacer(
+		"listen 8081;", "listen "+listen+";",
+		"app:8080 resolve;", app.Listener.Addr().String()+";",
+		"/dev/null", "logs/discard.log",
+	).Replace(rendered.String())
+	if ca := os.Getenv("TEST_NGINX_CA"); ca != "" {
+		text = strings.ReplaceAll(text, "/etc/ssl/certs/ca-certificates.crt", `"`+filepath.ToSlash(ca)+`"`)
+	}
+	text = `daemon off;
+master_process off;
+pid logs/nginx.pid;
+error_log logs/error.log;
+events {}
+http {
+    client_body_temp_path temp/body;
+    proxy_temp_path temp/proxy;
+    fastcgi_temp_path temp/fastcgi;
+    uwsgi_temp_path temp/uwsgi;
+    scgi_temp_path temp/scgi;
+` + text + "\n}\n"
+	if err := os.WriteFile(filepath.Join(dir, "test.conf"), []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), bin, "-p", filepath.ToSlash(dir)+"/", "-c", "test.conf")
+	cmd.Dir = dir
+	cmd.Stderr = os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	}()
+	root := "http://" + listen
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{}}
+	defer client.CloseIdleConnections()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		resp, err := client.Get(root + "/healthz")
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode != 204 {
+				t.Fatalf("gateway health: %d", resp.StatusCode)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	request := func(path string, data string, headers http.Header, want int) (http.Header, string) {
+		t.Helper()
+		method := "GET"
+		if data != "" {
+			method = "POST"
+		}
+		req, err := http.NewRequest(method, root+path, strings.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header = headers.Clone()
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil || resp.StatusCode != want {
+			t.Fatalf("%s: got %d, want %d, read error: %v", path, resp.StatusCode, want, err)
+		}
+		return resp.Header, string(body)
+	}
+	login, _ := request("/api/user/login", `{"key":"sk-userAAAA"}`,
+		http.Header{"Content-Type": {"application/json"}, "X-Uriexpress": {"1"}}, 204)
+	cookie, _, _ := strings.Cut(login.Get("Set-Cookie"), ";")
+	_, me := request("/api/user/me", "", http.Header{"Cookie": {cookie}}, 200)
+	var v struct{ Profile Profile }
+	if err := json.Unmarshal([]byte(me), &v); err != nil || v.Profile.Base == "" {
+		t.Fatal("missing authorized route", err)
+	}
+	base := strings.TrimPrefix(v.Profile.Base, s.cfg.PublicURL)
+	auth := http.Header{"Authorization": {"Bearer sk-userAAAA"}, "Cookie": {"fixture=private"}}
+	const marker = "fixture-query-credential"
+	request(base+"/models?key="+marker, "", auth, 400)
+	request(base+"/models", "", http.Header{"Sec-Fetch-Dest": {"document"}, "Authorization": {"Bearer sk-userAAAA"}}, 403)
+	request(base+"/models", "", auth, 200)
+	stream, body := request(base+"/chat/completions", strings.Repeat(" ", 8192), auth, 200)
+	if stream.Get("Content-Type") != "text/event-stream" || body != "data: fixture\n\n" || stream.Get("Content-Disposition") != "" {
+		t.Fatal("stream was altered or forced to download")
+	}
+	file, body := request(base+"/files/fixture", "", auth, 200)
+	if file.Get("Content-Disposition") != "attachment" || file.Get("Set-Cookie") != "" ||
+		file.Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(file.Get("Content-Security-Policy"), "sandbox") ||
+		body != "<p>fixture</p>" {
+		t.Fatal("unsafe download response")
+	}
+	// Force a real auth_request 429 without depending on a quota window.
+	limitedCfg := s.cfg
+	limitedCfg.IdentityTTL = 0
+	s.activate(limitedCfg, SettingsRow{Revision: 2})
+	for len(s.lookups) < cap(s.lookups) {
+		s.lookups <- struct{}{}
+	}
+	limited, _ := request(base+"/models", "", auth, 429)
+	if limited.Get("Retry-After") == "" {
+		t.Fatal("missing relay retry interval")
+	}
+	logs, err := os.ReadFile(filepath.Join(dir, "logs", "error.log"))
+	if err != nil || bytes.Contains(logs, []byte(marker)) || bytes.Contains(logs, []byte(base)) {
+		t.Fatal("gateway error log check failed", err)
+	}
+}

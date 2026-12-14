@@ -1,7 +1,9 @@
 package express
 
 import (
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/url"
@@ -12,6 +14,11 @@ import (
 
 //go:embed gateway.conf.tmpl
 var gatewayTemplate string
+
+func peerToken(secret string) string {
+	hash := sha256.Sum256([]byte("uriexpress:control:v1:" + secret))
+	return hex.EncodeToString(hash[:])
+}
 
 func RenderGateway(w io.Writer, c Config, secret string) error {
 	u, err := url.Parse(c.AcceleratedURL)
@@ -35,5 +42,15 @@ func RenderGateway(w io.Writer, c Config, secret string) error {
 	if err != nil {
 		return err
 	}
-	return t.Execute(w, map[string]string{"Secret": secret, "Hostname": u.Hostname(), "Port": port})
+	// The real upstream may be supplied by the admin panel after startup.
+	// Do not start a background DNS resolver for the sample file's placeholder.
+	host := u.Hostname()
+	if c.usesExampleRelay() {
+		host = ""
+	}
+	ingress, err := c.ingressPeers()
+	if err != nil {
+		return err
+	}
+	return t.Execute(w, map[string]any{"Secret": secret, "Peer": peerToken(secret), "Ingress": ingress, "Hostname": host, "Port": port})
 }

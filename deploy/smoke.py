@@ -41,7 +41,8 @@ for path in (base, base + "/"):
     assert json.load(client.open(root + path))["docs"] == "/docs"
     browser = urllib.request.Request(root + path + "?example=1", headers={"Accept": "text/html"})
     assert client.open(browser).geturl() == root + "/docs"
-for path, status in [("/internal/auth", 404), ("/bad/v1", 404), (base + "/models", 401)]:
+for path, status in [("/internal/auth", 404), ("/bad/v1", 404), (base + "/models", 401),
+                     (base + "/models?key=sk-testFixture", 400)]:
     try:
         client.open(root + path)
         raise AssertionError("unexpected access")
@@ -63,9 +64,17 @@ if os.getenv("NEWAPI_NETWORK") == "uriexpress-origin-ci":
     profile = json.load(client.open(root + "/api/user/me"))["profile"]
     endpoint = root + urlsplit(profile["base_url"]).path
     auth = {"Authorization": "Bearer " + key}
-    models = json.load(client.open(urllib.request.Request(endpoint + "/models", headers=auth)))
+    response = client.open(urllib.request.Request(endpoint + "/models", headers=auth))
+    assert "sandbox" in response.headers["Content-Security-Policy"]
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert not response.headers.get("Set-Cookie")
+    models = json.load(response)
     assert models == {"data": [{"id": "fixture-model"}]}
-    stream = client.open(urllib.request.Request(endpoint + "/chat/completions", b'{"stream":true}', headers=auth))
+    stream = client.open(urllib.request.Request(endpoint + "/chat/completions", b'{"stream":true}' + b' ' * 8192, headers=auth))
     assert stream.headers.get_content_type() == "text/event-stream"
     assert stream.read() == b"data: fixture\n\ndata: [DONE]\n\n"
+    download = client.open(urllib.request.Request(endpoint + "/files/fixture", headers=auth))
+    assert download.headers["Content-Disposition"] == "attachment"
+    assert not download.headers.get("Set-Cookie")
+    assert download.headers.get_content_type() == "text/html"
     save(revision=applied["revision"], restore=True, password=env["INITIAL_ADMIN_PASSWORD"])

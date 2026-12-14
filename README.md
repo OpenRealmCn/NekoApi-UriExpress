@@ -2,6 +2,21 @@
 
 为同一 New API 账户的有效密钥分配一个专属 Base URL。Go 服务负责开通、查询和鉴权；随附的 Nginx 将通过鉴权的 `/v1/*` 请求转发到已有加速地址或同机 New API 容器，支持 SSE、文件上传和 WebSocket。MySQL 只存本系统数据，无需读取 New API 数据库。
 
+## 旧版升级
+
+1. 暂停自动更新，等当前更新结束。备份 MySQL、`.env` 和 `config.yaml`，在后台记下**当前生效**的查询和转发地址。将 `compose.yaml`、`deploy/`、`app` 和 `gateway` 一起升级。
+2. `config.yaml` 中的 `newapi_url` 与 `accelerated_url` 默认是一组获准地址。配置 `internal_http_origin` 后，还允许仅转发走内网或查询与转发都走内网。其他组合（包括已保存在后台的地址）须在启动前逐对登记，否则启动或保存会被拒绝。例如：
+
+   ```yaml
+   trusted_upstreams:
+     - newapi_url: https://api.example.org
+       accelerated_url: https://backup.example.org/v1
+   ```
+
+3. **只登记同一账户库的线路**。首次升级会将数据库绑定到 `account_realm`，留空时使用文件中转为小写的 `newapi_url`。以后修改文件中的查询域名时，应显式保留原标识。切换到另一套账户库须使用独立的 UriExpress 数据库和密钥。
+4. 使用远端数据库时先核对 [TLS 和 Redis 认证](#连接已有实例)，有容器反代时核对 [gateway_ingress](#https-入口)。将使用 URL 参数传密钥的客户端改为请求头；如旧日志中留有密钥，请轮换对应密钥并清理相关日志。
+5. 执行 `docker compose config --quiet`，按部署方式重建两个服务，确认健康检查和模型列表正常。首次升级后用户和管理员都需重新登录；已有专属地址和计数保留。启用自动更新前请按下文安装验签工具。
+
 ## 首次部署
 
 准备一台有 Docker Compose（支持 `include` 多文件合并，已用 v2.40.3 验证）、OpenSSL 和 HTTPS 入口的 Linux 服务器。在项目目录运行：
@@ -32,7 +47,7 @@ docker compose ps
 curl -fsS "http://$(docker compose port gateway 8081)/healthz"
 ```
 
-首次启动会创建数据表和管理员。直接访问 `/admin`（公开页面不显示后台入口），使用 `.env` 中的 `INITIAL_ADMIN_USERNAME` 与 `INITIAL_ADMIN_PASSWORD` 登录。初始化后修改这两个变量不会重置管理员。`config.yaml` 必须允许容器 UID 65532 读取；`.env` 应仅对部署账户可读。
+首次启动会创建数据表和管理员。直接访问 `/admin`，使用 `.env` 中的 `INITIAL_ADMIN_USERNAME` 与 `INITIAL_ADMIN_PASSWORD` 登录。在后台修改密码后，所有管理员会话都会失效。确认新密码可用后，从 `.env` 移除初始密码并重建 `app`。初始化后修改环境变量不会重置管理员。`config.yaml` 必须允许容器 UID 65532 读取；`.env` 应仅对部署账户可读。
 
 ## 会员与系统设置
 
@@ -41,11 +56,11 @@ curl -fsS "http://$(docker compose port gateway 8081)/healthz"
 在 **管理后台 → 系统设置** 中编辑 VIP 1，或点“添加等级”逐档填写消费门槛（整数美元）、每分钟请求数及每日请求数。首档门槛同时决定开通资格，最多 20 档，门槛须严格递增。系统匹配账户累计消费达到的最高档。手动授权但消费不足的账户按 VIP 1 执行。账户管理中的自定义 RPM 优先于会员 RPM，留空恢复跟随等级；设置为 0 仅取消分钟上限。
 
 - 同一账户所有密钥共用额度。北京时间整分钟重置分钟用量，每天 00:00 重置日用量。通过鉴权即计一次，包括查询模型、流式请求和 WebSocket 握手，后续数据帧不重复计数。上游失败不退还次数。鉴权失败和被限流的请求不计数，超限返回 `429` 和 `Retry-After` 秒数。
-- 登录时重新获取消费快照；转发时，具备查询权限的密钥在归属缓存更新后可触发升级。用户控制台展示当前等级、实际限额、今日已用与剩余次数、下一档进度。重置地址、换密钥、修改等级、重启 Redis 不会清空 MySQL 中的已用次数。
+- 登录时重新获取消费快照；转发时，具备查询权限的密钥在归属缓存更新后可触发升级。没有查询权限的密钥看不到账户消费、会员详情和用量统计。专属地址由全账户共用，只有管理员可重置。重置地址、换密钥、修改等级、重启 Redis 不会清空 MySQL 中的已用次数。
 - “保存并应用”将完整配置保存在本系统 MySQL 中，立即用于后续请求。打开的页面通过 `/api/config/stream` 接收公开规则更新，控制台每 30 秒刷新个人用量。反向代理需要允许 SSE 并禁用缓冲。新会话使用更新后的 Cookie 策略和时长。切换地址前需准备好域名、证书和反向代理；查询与转发必须使用同一套账户。修改站点或安全设置需要验证当前管理员密码。
 - `config.yaml` 提供启动默认值，后台设置优先，不改写只读挂载文件。点“恢复文件配置”可撤销后台覆盖并恢复启动时载入的默认值。直接修改文件后执行 `docker compose up -d --force-recreate --no-deps app gateway`；若存在后台覆盖，还需恢复文件配置。数据库连接、端口与部署密钥仍由 `.env` 管理。
 
-升级旧版时请备份 MySQL，并将 `app` 和 `gateway` 一起更新。旧配置自动沿用原开通条件与 RPM，只启用 VIP 1，每日不限。首次升级会新增设置表和账户计数字段，新计数从升级时开始。默认部署为单个应用实例。
+旧配置自动沿用原开通条件与 RPM，未配置其他等级时只启用 VIP 1。当前部署按单个应用实例设计。
 
 ## 1Panel 同机直连 New API
 
@@ -132,9 +147,22 @@ REDIS_DB=0
 REDIS_TLS=true
 ```
 
-- 地址填容器可访问的 `主机名:端口`，不带协议。`127.0.0.1` 指向应用容器自身。示例使用 TLS，按各实例的连接要求分别设置；启用时校验服务端证书和主机名。
+- 地址填容器可访问的 `主机名:端口`，不带协议。`127.0.0.1` 指向应用容器自身。Compose 远端模式默认启用 TLS 并校验证书和主机名。旧 `.env` 中的显式 `false` 仍然生效，仅在可信的隔离内网中按需关闭对应的 TLS 选项。
 - MySQL 请先创建 UriExpress 专用数据库，授予业务账号读写、建表、修改表结构和管理索引的权限。`MYSQL_ROOT_PASSWORD` 只用于本地容器，远端模式可删除。
-- Redis 使用默认用户时，`REDIS_USERNAME` 留空；无需认证时，`REDIS_PASSWORD` 也留空。`REDIS_DB` 默认为 `0`。限流需要执行 Lua 脚本的权限。
+- Redis 需要 6.2 或更高版本，允许 `GETEX` 和限流使用的 Lua 脚本。远端实例必须设置 `REDIS_PASSWORD`；使用默认用户时 `REDIS_USERNAME` 留空。`REDIS_DB` 默认为 `0`。
+
+**1Panel Redis 报 `NOAUTH`**：`REDIS_MODE=remote` 时不会创建 `uriexpress-redis-1`。若现有 Redis 在 `1panel-network`、容器名为 `redis`，可设 `NEWAPI_NETWORK=1panel-network`、`REDIS_ADDR=redis:6379`，并将 `REDIS_PASSWORD` 改为该实例实际密码。密码包含 `$`、`#` 或空格时用单引号包裹。`WRONGPASS` 表示凭据被拒绝，请核对目标实例、密码和 ACL 用户名。`app` 启动时必须先通过 Redis 检查，否则网关随后也会报 `app could not be resolved` 或 `no live upstreams`。
+
+修改后在部署目录执行以下命令。使用发布镜像时先 `export URIEXPRESS_IMAGE=ghcr.io/组织名/仓库名:版本`，换成已拉取的实际镜像，尤其不要误用更新失败后的 `uriexpress:previous`。此处只重建应用和网关，要求数据库与 Redis 已在运行。
+
+```sh
+unset REDIS_USERNAME REDIS_PASSWORD  # 清除当前 shell 中可能覆盖 .env 的值
+docker compose config --quiet && docker compose up -d --no-build --pull never --no-deps --force-recreate --wait --wait-timeout 90 app gateway
+docker compose ps -a app gateway
+curl -sS -o /dev/null -w 'healthz: %{http_code}\n' "http://$(docker compose port gateway 8081)/healthz"
+```
+
+两个容器均为 `healthy` 且 `/healthz` 返回 `204` 就表示应用、数据库和缓存可用。查询和转发还需要实际的上游地址。先在文件中登记组合并重建服务，再在后台「站点与线路」选择获准的地址。已有后台配置优先于文件。
 
 启动前可运行 `docker compose config --services` 和 `docker compose config --images` 检查服务及镜像清单。两项都为 `remote` 时只应看到 `app`、`gateway` 和它们共用的应用镜像。
 
@@ -167,11 +195,13 @@ map $http_upgrade $express_connection {
     ''      '';
 }
 
-# 在对外的 HTTP 入口跳转，避免通过明文连接提交密钥或密码
+# 客户端必须直接使用 HTTPS。明文入口只引导网页访客到首页。
 server {
     listen 80;
     server_name fast.example.com;
-    return 308 https://fast.example.com$request_uri;
+    access_log off;
+    if ($request_method != GET) { return 400; }
+    return 302 https://fast.example.com/;
 }
 
 # 在已有证书的 server 块内
@@ -190,7 +220,9 @@ location / {
 }
 ```
 
-入口必须覆盖 `X-Real-IP`。不要在公网暴露内部 `app:8080`。对所有加速地址和 `/api/*` 关闭 CDN 缓存，原样转发请求的 `Cookie` 和响应的 `Set-Cookie`。默认 Cookie 仅通过 HTTPS 发送，本机调试 HTTP 时可暂时设 `secure_cookies: false`。
+入口必须覆盖 `X-Real-IP`。网关默认只信任默认路由的宿主桥接 IP；容器反代请在 `config.yaml` 用 `gateway_ingress: ["172.20.0.5"]` 指定实际上一跳的固定 IP，`[]` 禁用转发 IP。Compose 中应用只接受经认证的网关流量及健康检查，`trusted_proxies` 只用于独立运行 Go 服务。不要公开 `app:8080`。
+
+对加速地址和 `/api/*` 关闭 CDN 缓存。控制台接口需保留 Cookie；加速转发会剥离 Cookie 和上游 `Set-Cookie`，限制网页嵌入及活动文档。逐层检查 CDN、反向代理和错误日志，避免记录原始请求行、专属路径、查询串或认证头。默认 Cookie 仅通过 HTTPS 发送；仅本地调试可设置 `allow_local_http: true` 和 `secure_cookies: false`。
 
 如果后台登录后又回到登录页，在浏览器的网络面板中检查 `POST /api/admin/login` 和紧随其后的 `GET /api/admin/overview`。登录返回 `401` 表示用户名或密码不正确；登录返回 `204` 但概览返回 `401` 表示会话未生效。请检查当前网址是否为 HTTPS、浏览器是否允许该站点使用 Cookie，以及反向代理是否保留了 `uri_admin`。排查时只需查看 Cookie 名称，无需复制其值。
 
@@ -199,7 +231,7 @@ location / {
 1. 在 `/` 输入 `sk-` 开头的密钥。服务通过 `GET /api/usage/token/` 读取 `data.user_quota.total_used`，不会误用令牌自身的 `data.total_used`。首次开通需要允许查询账户额度的密钥，免门槛或管理员授权除外。
 2. 服务用 `GET /v1/models` 核验密钥状态。如果用量响应没有 `data.user_id`，则从 `GET /api/log/token` 中核对 `user_id`。无记录、缺少账户 ID 或记录相互矛盾时拒绝开通和转发。新密钥需先在原站完成一次调用；站点必须保留可查询的令牌日志。若限制 IP，需允许系统的查询和转发出口。
 3. 达标后复制 `https://fast.example.com/<专属路径>/v1` 作为 Base URL。使用原有 API 密钥，同账户其他可核验的密钥无需单独绑定。未达标时，消费后再次登录可刷新用量快照。账户禁用、地址重置在下次鉴权时生效，不会断开已建立的流式连接。
-4. 请求仅使用一种认证方式：优先使用 `Authorization: Bearer …`，也支持 `X-Api-Key`、`X-Goog-Api-Key` 或实时子协议。Nginx 只把核验后的凭据转交上游。日志中的成功率和耗时仅表示鉴权结果，不等于模型响应状态或速度。
+4. 请求仅使用一种认证方式：优先使用 `Authorization: Bearer …`，也支持 `X-Api-Key`、`X-Goog-Api-Key` 或实时子协议。禁止在 URL 参数中传递密钥（包括 `key`、`api_key`、`access_token`）。Nginx 只把核验后的凭据转交上游。日志中的成功率和耗时仅表示鉴权结果，不等于模型响应状态或速度。
 
 **验证连接**：浏览器打开专属地址（`/v1` 或 `/v1/`）会跳转到接入指南；普通命令行请求会看到 JSON 说明。这两种访问都不验证账户。请在客户端刷新模型列表，或设置 `BASE_URL`（控制台复制的完整地址，含 `/v1`）和 `NEW_API_KEY`（同一账户的有效密钥）后执行：
 
@@ -209,22 +241,29 @@ curl -i "$BASE_URL/models" -H "Authorization: Bearer $NEW_API_KEY"
 
 返回 `200` 和模型列表表示接入成功。未携带密钥时返回 `401`。如果客户端自动拼接 `/v1`，配置时去掉末尾的 `/v1`，确保实际请求路径为 `/<专属路径>/v1/models`。
 
-`identity_ttl` 默认 60 秒。登录会主动复查，转发时仍由 New API 对实际密钥进行最终校验。Redis 保存短期会话、以 HMAC 索引的归属缓存和登录验证限流计数；会员的分钟与每日计数在 MySQL 中一次性检查并更新。数据库不可用或无法完成必要的校验时拒绝访问。
+`identity_ttl` 默认 60 秒。登录会主动复查，转发时仍由 New API 对实际密钥进行最终校验。应用在复查时确认密钥已失效后，注销该密钥的所有控制台会话。上游撤销不会主动推送到本系统；如需立即停用整个账户，请在后台禁用。禁用或重置地址会使该账户已有会话失效。
+
+Redis 保存短期会话、以 HMAC 索引的归属缓存和验证限流计数；会员的分钟与每日计数在 MySQL 中一次性检查并更新。每条专属路径每 60 秒最多允许 180 次归属缓存未命中的转发验证，`identity_ttl: 0s` 时每次都计入。每个应用实例同时最多执行 32 次上游核验、2 次密码哈希，维持 512 个公开配置订阅。超过这些限制可能返回 `429`，与会员额度分开计算。
 
 ## 发布与自动更新
 
-将项目推送至 GitHub，允许 Actions 写入 Packages。推送 `v1.0.0` 这样的版本标签后，工作流会在 Linux 上构建和测试，再发布 `ghcr.io/<所有者>/<仓库名>:latest` 和对应版本的镜像（名称小写，默认 linux/amd64）。
+在 GitHub 为 `v*` 设置受保护的标签规则，限制发布权限。只有推送受保护的 `vX.Y.Z` 标签才会发布。工作流在 Linux 上构建和测试，将通过测试的镜像推送至 `ghcr.io/<所有者>/<仓库名>:vX.Y.Z`（小写，linux/amd64），用 GitHub Actions 身份对摘要签名，再更新 `latest`。基础镜像和 Actions 已固定到摘要或提交，升级时需一并复核更新。
 
-在已配置 `.env` 与 `config.yaml` 的 Linux 服务器上执行下列命令。需 systemd、flock 和 Docker Compose v2；私有镜像请预先以 root 身份登录 GHCR。
+在已配置 `.env` 与 `config.yaml` 的 Linux 服务器上安装 systemd、flock、Docker Compose v2 和 Cosign 3。使用 root 管理的可信目录（如 `/opt/uriexpress`），确保目录及其父目录、部署脚本、Compose 文件和配置归 root 所有，不使用符号链接，组和其他用户不可写。私有镜像请预先以 root 身份登录 GHCR。
 
 ```sh
+sudo chmod 600 .env
 sudo sh deploy/enable-updates.sh ghcr.io/owner/uriexpress:latest
 systemctl list-timers uriexpress-update.timer
 journalctl -u uriexpress-update.service -n 50
 ```
 
-首次立即拉取，之后约每 5 分钟检查。更新可能短暂中断正在进行的连接。失败时尝试恢复旧应用镜像，不回滚数据库。首次部署后请保留项目目录并定期备份 MySQL；镜像更新不替换本机配置、Compose 或脚本。停用自动更新：`sudo systemctl disable --now uriexpress-update.timer`。
+首次立即拉取，之后约每 5 分钟检查。支持 `:latest`、`:vX.Y.Z` 或固定 `@sha256:…`。更新脚本验证同仓库 `release.yml` 版本标签签名后，按不可变摘要启动；验签失败时不启动新镜像。若两个服务健康且都在使用目标镜像，则跳过部署。
+
+更新可能短暂中断连接。只有更新前两个服务健康、使用同一镜像且旧摘要可重新验签时，失败后才尝试回滚镜像。首次从旧版标签或未签名版本升级，请预先准备人工恢复方案。脚本不回滚数据库或 `.env`，也不更新本机配置、Compose 或脚本。停用自动更新：`sudo systemctl disable --now uriexpress-update.timer`。
 
 ## 开发验证
 
-在 `web` 中执行 `npm ci` 和 `npm run build`。回到根目录使用 Go 1.26 执行 `go test ./...`、`go vet ./...`、`go build .`。测试使用隔离的 SQLite、内存 Redis 和模拟 New API，不使用线上凭据。安装 Python Playwright 和 Chromium 后，执行 `BROWSER_TEST=1 go test -count=1 -run TestBrowser ./internal/express` 验证桌面和移动端。
+在 `web` 中执行 `npm ci` 和 `npm run build`。回到根目录使用 Go 1.26.12 或兼容的更高版本执行 `go mod verify`、`go test ./...`、`go vet ./...`、`go build .`。测试使用隔离的 SQLite、内存 Redis 和模拟 New API，不使用线上凭据。安装 Python Playwright 和 Chromium 后，执行 `BROWSER_TEST=1 go test -count=1 -run TestBrowser ./internal/express` 验证桌面和移动端。
+
+没有 Docker 时，可将 `TEST_NGINX` 设为带 `auth_request` 和 `realip` 模块的 Nginx 可执行文件绝对路径，必要时用 `TEST_NGINX_CA` 指定本机 CA 文件，执行 `go test -count=1 -run '^TestNginxRelay$' ./internal/express`。测试只在回环地址启动服务，覆盖登录、上传、SSE、文件隔离和限流。`python3 deploy/test-update.py` 使用模拟的 Docker 和 Cosign 离线检查更新与回滚逻辑。

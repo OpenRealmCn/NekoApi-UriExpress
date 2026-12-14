@@ -5,7 +5,10 @@ services:
     user: "65532:65532"
     restart: unless-stopped
     read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     environment:
+      GATEWAY_ONLY: "true"
       MYSQL_USER: ${MYSQL_USER:?}
       MYSQL_DATABASE: ${MYSQL_DATABASE:?}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?}
@@ -24,6 +27,7 @@ services:
     image: ${URIEXPRESS_IMAGE:-uriexpress:local}
     restart: unless-stopped
     pull_policy: never
+    security_opt: ["no-new-privileges:true"]
     entrypoint: ["sh", "/usr/local/bin/gateway.sh"]
     environment:
       GATEWAY_SECRET: ${GATEWAY_SECRET:?}

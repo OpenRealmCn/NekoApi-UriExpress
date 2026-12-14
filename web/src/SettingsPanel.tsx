@@ -35,7 +35,6 @@ function directHint(key: (typeof sites)[number][0], value: string, allowed: stri
 }
 const limits = [
   ['unit', '每美元对应额度', 1, 1e12],
-  ['cooldown_seconds', '地址重置间隔（秒）', 0, 31536000],
   ['session_seconds', '新会话有效期（秒）', 60, 86400],
   ['cache_seconds', '账户归属缓存（秒）', 0, 300],
   ['timeout_ms', 'New API 超时（毫秒）', 1000, 25000],
@@ -109,6 +108,9 @@ export default function SettingsPanel({ revision, onExpired }: Props) {
     values.secure_cookies !== info.values.secure_cookies ||
     values.trusted_proxies.join('\n') !== info.values.trusted_proxies.join('\n')
   const directHints = sites.map(([key]) => directHint(key, draft[key], info.internal_http_origin))
+  const approved = info.trusted_upstreams.some(
+    (pair) => pair.newapi_url === draft.newapi_url && pair.accelerated_url === draft.accelerated_url,
+  )
   const edit = (fields: Partial<Settings>) => {
     setDraft({ ...draft, ...fields })
     setMessage('')
@@ -151,7 +153,7 @@ export default function SettingsPanel({ revision, onExpired }: Props) {
       className="settings"
       onSubmit={(e) => {
         e.preventDefault()
-        if (dirty && !busy && !uploading && !stale) save(false)
+        if (dirty && approved && !busy && !uploading && !stale) save(false)
       }}
     >
       <fieldset disabled={busy}>
@@ -212,6 +214,9 @@ export default function SettingsPanel({ revision, onExpired }: Props) {
         <Paper className="card" elevation={0}>
           <h3>站点与线路</h3>
           <p>请确保查询和转发使用同一套 New API 账户。保存后，已有连接可继续使用，新请求切换到新地址。</p>
+          {!approved && !directHints.some(Boolean) && (
+            <Alert severity="warning">此地址组合尚未获准接收密钥。请先在部署配置的 trusted_upstreams 中登记。</Alert>
+          )}
           {info.internal_http_origin ? (
             <div className="row origin-shortcut">
               <span>可用内网地址：{info.internal_http_origin}</span>
@@ -273,7 +278,7 @@ export default function SettingsPanel({ revision, onExpired }: Props) {
         </Paper>
         <Paper className="card" elevation={0}>
           <h3>会话安全与代理</h3>
-          <p>Cookie 策略在下次登录时生效。仅信任会覆盖 X-Real-IP 的反向代理。</p>
+          <p>Cookie 策略在下次登录时生效。可信代理列表仅用于独立运行的应用；Compose 网关的上一跳由部署配置管理。</p>
           <div className="settings-grid">
             <FormControlLabel
               label="仅通过 HTTPS 发送 Cookie"
@@ -324,7 +329,7 @@ export default function SettingsPanel({ revision, onExpired }: Props) {
             <Button onClick={resetDraft} disabled={busy || uploading}>
               {stale ? '重新加载' : '撤销修改'}
             </Button>
-            <Button variant="contained" type="submit" disabled={!dirty || busy || uploading || stale}>
+            <Button variant="contained" type="submit" disabled={!dirty || !approved || busy || uploading || stale}>
               {busy ? '正在保存…' : '保存并应用'}
             </Button>
           </div>

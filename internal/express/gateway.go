@@ -39,6 +39,11 @@ func baseURLInfo(c *gin.Context) {
 // Derive exactly one credential, then rebuild the upstream headers and path.
 // Do not let a second auth mechanism silently override the verified bearer.
 func credentials(h http.Header, q url.Values) (string, string) {
+	for name := range q {
+		if strings.EqualFold(name, "key") || strings.EqualFold(name, "api_key") || strings.EqualFold(name, "access_token") {
+			return "", ""
+		}
+	}
 	var keys, protocols []string
 	for _, v := range h.Values("Authorization") {
 		p := strings.Fields(v)
@@ -64,8 +69,6 @@ func credentials(h http.Header, q url.Values) (string, string) {
 			protocols = append(protocols, p)
 		}
 	}
-	keys = append(keys, q["key"]...)
-	q.Del("key")
 	if len(keys) != 1 || !validKey.MatchString(keys[0]) || h.Get("Mj-Api-Secret") != "" {
 		return "", ""
 	}
@@ -112,6 +115,7 @@ func (s *Service) authorize(c *gin.Context) {
 		select {
 		case s.events <- event:
 		default:
+			s.dropped.Add(1)
 		}
 	}()
 	cfg := s.active.Load()
@@ -119,7 +123,11 @@ func (s *Service) authorize(c *gin.Context) {
 		c.Status(403)
 		return
 	}
-	id, err := s.lookup(ctx, cfg, key, false)
+	if cfg.usesExampleRelay() {
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
+	id, err := s.lookup(ctx, cfg, key, false, m[1])
 	if err != nil {
 		problem(c, err)
 		return
@@ -128,17 +136,26 @@ func (s *Service) authorize(c *gin.Context) {
 		c.Status(403)
 		return
 	}
+	s.policyMu.RLock()
+	defer s.policyMu.RUnlock()
+	if cfg != s.active.Load() {
+		problem(c, errStale)
+		return
+	}
 	// A cached key may have an older snapshot than another key of the same
 	// account. Only advance cumulative spend here; a fresh login reconciles it.
 	if id.Used != nil && (a.Used == nil || *id.Used > *a.Used) {
-		err = s.db.WithContext(ctx).Model(&Account{}).
-			Where("uid = ? AND (used IS NULL OR used < ?)", a.UID, *id.Used).
-			Update("used", *id.Used).Error
-		if err != nil {
+		result := s.db.WithContext(ctx).Model(&Account{}).
+			Where("uid = ? AND policy_version = ? AND (used IS NULL OR used < ?)", a.UID, a.PolicyVersion, *id.Used).
+			Updates(map[string]any{"used": *id.Used, "policy_version": a.PolicyVersion + 1})
+		if result.Error != nil {
+			problem(c, result.Error)
+			return
+		}
+		if err := s.db.WithContext(ctx).First(&a, "uid = ? AND route = ?", a.UID, m[1]).Error; err != nil {
 			problem(c, err)
 			return
 		}
-		a.Used = id.Used
 	}
 	now := time.Now()
 	membership := a.membership(cfg.Config, now)

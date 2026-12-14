@@ -74,6 +74,9 @@ func fixture(t *testing.T) (*Service, http.Handler) {
 		t.Fatal(err)
 	}
 	cfg.NewAPIURL = fake.URL
+	cfg.AcceleratedURL = fake.URL + "/v1"
+	cfg.LocalHTTP = true
+	cfg.Upstreams = []UpstreamPair{{fake.URL, "https://next.example.com:8443/v1"}}
 	cfg.SecureCookies = false
 	db, cache := testStorage(t)
 	s, err := New(db, cache, cfg, strings.Repeat("g", 32), strings.Repeat("s", 32), "admin", "password-test")
@@ -130,9 +133,11 @@ func TestKeyFlow(t *testing.T) {
 	if base == "" {
 		t.Fatal("missing route at threshold")
 	}
-	if other := me(login("sk-limitedA")); other.Base != base || other.Used != nil {
+	limited := login("sk-limitedA")
+	if other := me(limited); other.Base != base || other.Used != nil || other.Membership != nil {
 		t.Fatal("unexpected route or quota disclosure")
 	}
+	call("/api/user/reset", "{}", limited, 403)
 	if me(login("sk-userBBBB")).Eligible {
 		t.Fatal("token usage mistaken for account usage")
 	}
@@ -162,17 +167,24 @@ func TestKeyFlow(t *testing.T) {
 	}
 	check(base, "sk-limitedA", 204)
 	check(base, "sk-userBBBB", 403)
-	call("/api/user/reset", "{}", a, 200)
-	check(base, "sk-limitedA", 404)
-	call("/api/user/reset", "{}", a, 409)
-	newBase := me(a).Base
-	check(newBase, "sk-userAAAA", 204)
+	call("/api/user/reset", "{}", a, 403)
+	if current := me(a); current.Base != base || current.ResetAt != nil {
+		t.Fatal("denied reset changed account")
+	}
 	call("/api/admin/overview", "", a, 401)
 	admin := call("/api/admin/login", `{"username":"admin","password":"password-test"}`, nil, 204).Result().Cookies()[0]
+	call("/api/admin/accounts/41", `{"action":"admin_reset"}`, admin, 200)
+	check(base, "sk-limitedA", 404)
+	call("/api/user/me", "", a, 401)
+	call("/api/user/me", "", limited, 401)
+	a = login("sk-userAAAA")
+	newBase := me(a).Base
+	check(newBase, "sk-userAAAA", 204)
 	call("/api/admin/accounts/41", `{"action":"block"}`, admin, 200)
 	check(newBase, "sk-limitedA", 403)
 	call("/api/user/me", "", a, 403)
 	call("/api/admin/accounts/41", `{"action":"unblock"}`, admin, 200)
+	call("/api/user/me", "", a, 401)
 	check(newBase, "sk-userAAAA", 204)
 	call("/api/admin/accounts/42", `{"action":"grant"}`, admin, 200)
 	b := me(login("sk-userBBBB"))
@@ -214,6 +226,38 @@ func TestBaseURLInfo(t *testing.T) {
 	}
 }
 
+func TestExampleRelayDoesNotConsumeAllowance(t *testing.T) {
+	s, h := fixture(t)
+	used := s.cfg.threshold()
+	a, err := s.change(t.Context(), Identity{UID: 41, Used: &used}, "bind", nil)
+	if err != nil || a.Route == nil {
+		t.Fatalf("issue route: %v", err)
+	}
+	cfg := s.cfg
+	cfg.AcceleratedURL = "https://upstream.example.com/v1"
+	s.activate(cfg, SettingsRow{})
+	request := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/internal/auth", nil)
+		req.Header.Set("X-Gateway-Secret", s.gateway)
+		req.Header.Set("X-Original-URI", "/"+*a.Route+"/v1/models")
+		req.Header.Set("Authorization", "Bearer sk-userAAAA")
+		out := httptest.NewRecorder()
+		h.ServeHTTP(out, req)
+		return out
+	}
+	if out := request(); out.Code != 503 || out.Header().Get("X-Relay-Authorization") != "" {
+		t.Fatal("example relay must not receive a user credential")
+	}
+	cfg.AcceleratedURL = "https://relay.example.net/v1"
+	s.activate(cfg, SettingsRow{Revision: 1})
+	if out := request(); out.Code != 204 || out.Header().Get("X-Relay-Target") != "https://relay.example.net" {
+		t.Fatal("a live configuration change should enable forwarding immediately")
+	}
+	if err := s.db.First(&a, a.UID).Error; err != nil || a.DayCount != 1 || a.MinuteCount != 1 {
+		t.Fatalf("only the configured request should count: %v", err)
+	}
+}
+
 func TestGatewayRejectsAmbiguousCredentials(t *testing.T) {
 	s, h := fixture(t)
 	for _, tc := range []struct {
@@ -221,6 +265,8 @@ func TestGatewayRejectsAmbiguousCredentials(t *testing.T) {
 		want                int
 	}{
 		{"/v1/models?key=sk-userBBBB", "", "", 401},
+		{"/v1/models?%6Bey=sk-userBBBB", "", "", 401},
+		{"/v1/models?API_KEY=sk-userBBBB", "", "", 401},
 		{"/v1/messages", "X-Api-Key", "sk-userBBBB", 401},
 		{"/v1/realtime", "Sec-WebSocket-Protocol", "realtime, openai-insecure-api-key.sk-userBBBB", 401},
 		{"/v1/chat/completions", "Authorization", "Bearer sk-userBBBB", 401},

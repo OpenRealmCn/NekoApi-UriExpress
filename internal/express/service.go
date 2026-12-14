@@ -26,6 +26,12 @@ type Service struct {
 	cache           *redis.Client
 	active          atomic.Pointer[liveConfig]
 	saveMu          sync.Mutex
+	policyMu        sync.RWMutex
+	namespace       string
+	passwords       chan struct{}
+	lookups         chan struct{}
+	streams         chan struct{}
+	dropped         atomic.Uint64
 	gateway, secret string
 	group           singleflight.Group
 	events          chan Event
@@ -52,7 +58,8 @@ func New(db *gorm.DB, cache *redis.Client, c Config, gateway, secret, username, 
 			return nil, err
 		}
 	}
-	s := &Service{cfg: c, db: db, cache: cache, gateway: gateway, secret: secret, events: make(chan Event, 2048)}
+	s := &Service{cfg: c, db: db, cache: cache, gateway: gateway, secret: secret, events: make(chan Event, 2048),
+		passwords: make(chan struct{}, 2), lookups: make(chan struct{}, 32), streams: make(chan struct{}, 512)}
 	if err := s.loadSettings(); err != nil {
 		return nil, err
 	}
@@ -65,11 +72,23 @@ func passwordHash(password string, salt []byte) []byte {
 
 func (s *Service) digest(data string) string {
 	mac := hmac.New(sha256.New, []byte(s.secret))
-	mac.Write([]byte(data))
+	mac.Write([]byte(s.namespace + ":" + data))
 	return "uri:" + hex.EncodeToString(mac.Sum(nil))
 }
 
-func (s *Service) lookup(ctx context.Context, cfg *liveConfig, key string, fresh bool) (Identity, error) {
+var errBusy = errors.New("验证繁忙，请稍后重试。")
+
+func (s *Service) hash(password string, salt []byte) ([]byte, error) {
+	select {
+	case s.passwords <- struct{}{}:
+		defer func() { <-s.passwords }()
+		return passwordHash(password, salt), nil
+	default:
+		return nil, errBusy
+	}
+}
+
+func (s *Service) lookup(ctx context.Context, cfg *liveConfig, key string, fresh bool, route string) (Identity, error) {
 	if !validKey.MatchString(key) {
 		return Identity{}, errInvalid
 	}
@@ -80,23 +99,59 @@ func (s *Service) lookup(ctx context.Context, cfg *liveConfig, key string, fresh
 			return id, nil
 		}
 	}
-	out, err, _ := s.group.Do(k, func() (any, error) {
+	if route != "" {
+		limited, err := s.over(ctx, "lookup:"+route, 180)
+		if err != nil {
+			return Identity{}, err
+		}
+		if limited {
+			return Identity{}, errBusy
+		}
+	}
+	result := s.group.DoChan(k, func() (any, error) {
+		select {
+		case s.lookups <- struct{}{}:
+			defer func() { <-s.lookups }()
+		default:
+			return Identity{}, errBusy
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
 		defer cancel()
 		id, e := cfg.origin.Lookup(ctx, key)
+		proofKey := s.digest("proof:" + key)
 		if e != nil {
 			if e != errNewAPI {
-				s.cache.Del(ctx, k)
+				// An upstream response may arrive just as the lookup deadline expires.
+				cleanup, finish := context.WithTimeout(context.Background(), 2*time.Second)
+				defer finish()
+				if err := s.cache.Del(cleanup, k, proofKey).Err(); err != nil {
+					log.Print("failed to revoke key sessions in Redis")
+					return Identity{}, err
+				}
 			}
 			return id, e
 		}
+		// Capture the generation before releasing this key's singleflight.
+		// A later denial must also revoke a login still waiting for MySQL.
+		tx := s.cache.TxPipeline()
+		tx.SetNX(ctx, proofKey, token(16), 24*time.Hour)
+		proof := tx.GetEx(ctx, proofKey, 24*time.Hour)
 		if cfg.IdentityTTL > 0 {
 			raw, _ := json.Marshal(id)
-			s.cache.Set(ctx, k, raw, cfg.IdentityTTL)
+			tx.Set(ctx, k, raw, cfg.IdentityTTL)
 		}
+		if _, err := tx.Exec(ctx); err != nil {
+			return Identity{}, err
+		}
+		id.proof = proof.Val()
 		return id, nil
 	})
-	return out.(Identity), err
+	select {
+	case <-ctx.Done():
+		return Identity{}, ctx.Err()
+	case r := <-result:
+		return r.Val.(Identity), r.Err
+	}
 }
 
 var countRequest = redis.NewScript(`
@@ -120,7 +175,7 @@ func (s *Service) Audit(ctx context.Context) {
 	buf := make([]Event, 0, 100)
 	save := func() {
 		if len(buf) > 0 && s.db.Create(&buf).Error != nil {
-			log.Print("failed to write gateway statistics")
+			log.Printf("failed to write %d gateway events", len(buf))
 		}
 		buf = buf[:0]
 	}
@@ -132,6 +187,9 @@ func (s *Service) Audit(ctx context.Context) {
 				save()
 			}
 		case <-flush.C:
+			if n := s.dropped.Swap(0); n > 0 {
+				log.Printf("dropped %d gateway events: queue full", n)
+			}
 			save()
 		case <-prune.C:
 			s.db.Where("created_at < ?", time.Now().AddDate(0, 0, -s.active.Load().Retention)).Delete(&Event{})

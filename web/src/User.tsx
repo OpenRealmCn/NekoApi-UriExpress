@@ -3,10 +3,6 @@ import {
   Alert,
   Button,
   CircularProgress,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
   IconButton,
   InputAdornment,
   LinearProgress,
@@ -20,7 +16,7 @@ import Lock from '@mui/icons-material/LockOutlined'
 import Arrow from '@mui/icons-material/ArrowForwardRounded'
 import Copy from '@mui/icons-material/ContentCopyRounded'
 import Check from '@mui/icons-material/CheckRounded'
-import { api, date, Failure, money, type Config, type Me } from './api'
+import { api, Failure, money, type Config, type Me } from './api'
 import { MemberCard, TierTable } from './Membership'
 import Metrics from './Stats'
 import Train from './Train'
@@ -81,9 +77,7 @@ export async function logout(role: string) {
 export function Dashboard({ cfg }: { cfg: Config }) {
   const [data, setData] = useState<Me>()
   const [error, setError] = useState('')
-  const [confirm, setConfirm] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [busy, setBusy] = useState(false)
   const fail = (e: Error) => {
     if (e instanceof Failure && e.status === 401) location.replace('/')
     else {
@@ -92,7 +86,6 @@ export function Dashboard({ cfg }: { cfg: Config }) {
     }
   }
   useEffect(() => {
-    if (busy) return
     let live = true
     const refresh = async () => {
       if (document.hidden) return
@@ -114,27 +107,13 @@ export function Dashboard({ cfg }: { cfg: Config }) {
       clearInterval(timer)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [cfg.revision, busy])
+  }, [cfg.revision])
   useEffect(() => {
     if (!copied) return
     const timer = setTimeout(() => setCopied(false), 2200)
     return () => clearTimeout(timer)
   }, [copied])
-  const reset = async () => {
-    setBusy(true)
-    setError('')
-    try {
-      setData(await api<Me>('user/reset', {}))
-      setCopied(false)
-    } catch (e) {
-      fail(e as Error)
-    } finally {
-      setBusy(false)
-      setConfirm(false)
-    }
-  }
   const p = data?.profile
-  const cooldown = p?.next_reset && Date.parse(p.next_reset) > Date.now()
   return (
     <section className="page narrow">
       <div className="row">
@@ -184,11 +163,8 @@ export function Dashboard({ cfg }: { cfg: Config }) {
                 </div>
                 <div className="row">
                   <Button href="/docs">接入指南</Button>
-                  <Button color="inherit" disabled={!!cooldown} onClick={() => setConfirm(true)}>
-                    重置地址
-                  </Button>
+                  <span>需要重置地址时，请联系管理员。</span>
                 </div>
-                {cooldown && <p>下次可重置时间：{date(p.next_reset!)}</p>}
               </>
             ) : p.used === null ? (
               <p>请在 New API 的令牌设置中开启账户额度查询权限，或使用已有该权限的密钥重新验证。</p>
@@ -215,20 +191,7 @@ export function Dashboard({ cfg }: { cfg: Config }) {
           {p.membership && (
             <MemberCard member={p.membership} cfg={cfg} used={p.used} override={p.rpm !== null} />
           )}
-          {p.eligible && <Metrics stats={data.stats} />}
-          <Dialog open={confirm} onClose={() => setConfirm(false)}>
-            <DialogTitle>确认重置加速地址？</DialogTitle>
-            <DialogContent>
-              原地址将立即失效。请在所有已接入的客户端中更新 Base URL。
-              {cfg.cooldown_hours > 0 && `重置后 ${cfg.cooldown_hours} 小时内无法再次重置。`}
-            </DialogContent>
-            <DialogActions>
-              <Button onClick={() => setConfirm(false)}>取消</Button>
-              <Button color="error" disabled={busy} onClick={reset}>
-                确认重置
-              </Button>
-            </DialogActions>
-          </Dialog>
+          {p.eligible && data.stats && <Metrics stats={data.stats} />}
         </>
       )}
     </section>

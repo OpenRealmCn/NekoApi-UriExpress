@@ -12,22 +12,26 @@ import (
 )
 
 type Account struct {
-	UID          int64      `gorm:"primaryKey;autoIncrement:false" json:"uid"`
-	Used         *int64     `json:"used"`
-	Route        *string    `gorm:"size:32;uniqueIndex" json:"-"`
-	Blocked      bool       `json:"blocked"`
-	Granted      bool       `json:"granted"`
-	RPM          *int       `json:"rpm"`
-	MinuteWindow int64      `gorm:"not null;default:0" json:"-"`
-	MinuteCount  int64      `gorm:"not null;default:0" json:"-"`
-	DayWindow    int64      `gorm:"not null;default:0" json:"-"`
-	DayCount     int64      `gorm:"not null;default:0" json:"-"`
-	ResetAt      *time.Time `json:"reset_at"`
-	UpdatedAt    time.Time  `json:"updated_at"`
+	UID            int64      `gorm:"primaryKey;autoIncrement:false" json:"uid"`
+	PolicyVersion  uint64     `gorm:"not null;default:1" json:"-"`
+	SessionVersion uint64     `gorm:"not null;default:1" json:"-"`
+	Used           *int64     `json:"used"`
+	Route          *string    `gorm:"size:32;uniqueIndex" json:"-"`
+	Blocked        bool       `json:"blocked"`
+	Granted        bool       `json:"granted"`
+	RPM            *int       `json:"rpm"`
+	MinuteWindow   int64      `gorm:"not null;default:0" json:"-"`
+	MinuteCount    int64      `gorm:"not null;default:0" json:"-"`
+	DayWindow      int64      `gorm:"not null;default:0" json:"-"`
+	DayCount       int64      `gorm:"not null;default:0" json:"-"`
+	ResetAt        *time.Time `json:"reset_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 type Event struct {
 	ID        uint64    `json:"id"`
 	UID       int64     `gorm:"index" json:"uid"`
+	ActorID   int64     `json:"actor_id"`
+	Detail    string    `gorm:"size:512" json:"detail"`
 	Action    string    `gorm:"size:40;index" json:"action"`
 	Resource  string    `gorm:"size:64" json:"resource"`
 	Status    int       `json:"status"`
@@ -35,10 +39,11 @@ type Event struct {
 	CreatedAt time.Time `gorm:"index" json:"created_at"`
 }
 type Admin struct {
-	ID   uint
-	Name string `gorm:"size:64"`
-	Salt []byte `json:"-"`
-	Hash []byte `json:"-"`
+	ID      uint
+	Version uint64 `gorm:"not null;default:1"`
+	Name    string `gorm:"size:64"`
+	Salt    []byte `json:"-"`
+	Hash    []byte `json:"-"`
 }
 
 func token(n int) string {
@@ -70,6 +75,8 @@ func (cfg Config) profile(a Account, canRead bool) Profile {
 	}
 	if !canRead {
 		p.Used = nil
+		p.Membership = nil
+		p.RPM = nil
 	}
 	return p
 }
@@ -82,6 +89,13 @@ var (
 // Each account owns one nullable unique path. Both issuing and rotating
 // paths lock the same row, so a concurrent login cannot resurrect an old one.
 func (s *Service) change(ctx context.Context, id Identity, action string, rpm *int) (Account, error) {
+	return s.changeAs(ctx, id, action, rpm, 0)
+}
+
+func (s *Service) changeAs(ctx context.Context, id Identity, action string, rpm *int, actor int64) (Account, error) {
+	if action != "bind" && action != "issue" && actor <= 0 {
+		return Account{}, errDenied
+	}
 	cfg := s.active.Load().Config
 	var a Account
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -94,16 +108,21 @@ func (s *Service) change(ctx context.Context, id Identity, action string, rpm *i
 			return err
 		}
 		now := time.Now()
+		before := a
 		switch action {
 		case "bind", "issue":
 			if a.Blocked {
 				return errBlocked
 			}
 			if id.Used != nil {
+				if a.Used == nil || *a.Used != *id.Used {
+					a.PolicyVersion++
+				}
 				a.Used = id.Used
 			}
 		case "block":
 			a.Blocked = true
+			a.SessionVersion++
 		case "unblock":
 			a.Blocked = false
 		case "grant":
@@ -112,14 +131,18 @@ func (s *Service) change(ctx context.Context, id Identity, action string, rpm *i
 			a.Granted = false
 		case "limit":
 			a.RPM = rpm
-		case "reset", "admin_reset":
-			if !a.eligible(cfg) || a.Route == nil || (action == "reset" && a.ResetAt != nil && a.ResetAt.Add(cfg.ResetCooldown).After(now)) {
+		case "admin_reset":
+			if !a.eligible(cfg) || a.Route == nil {
 				return errReset
 			}
+			a.SessionVersion++
 			a.Route = nil
 			a.ResetAt = &now
 		default:
 			return errors.New("invalid action")
+		}
+		if actor > 0 {
+			a.PolicyVersion++
 		}
 		if a.eligible(cfg) && a.Route == nil {
 			path := token(16)
@@ -128,7 +151,10 @@ func (s *Service) change(ctx context.Context, id Identity, action string, rpm *i
 		if err := tx.Save(&a).Error; err != nil {
 			return err
 		}
-		ev := Event{UID: a.UID, Action: action, Status: 200}
+		ev := Event{UID: a.UID, Action: action, Status: 200, ActorID: actor}
+		if actor > 0 {
+			ev.Detail = accountDiff(before, a)
+		}
 		return tx.Create(&ev).Error
 	})
 	return a, err

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -20,9 +21,11 @@ import (
 // The read-only deployment file is the baseline. A single versioned row holds
 // the last validated business settings, independently of image upgrades.
 type SettingsRow struct {
-	ID       uint `gorm:"primaryKey"`
-	Revision uint64
-	Payload  string `gorm:"type:mediumtext"`
+	ID        uint `gorm:"primaryKey"`
+	Revision  uint64
+	Payload   string `gorm:"type:mediumtext"`
+	Realm     string `gorm:"size:255"`
+	Namespace string `gorm:"size:32"`
 }
 
 type settings struct {
@@ -53,6 +56,7 @@ func (c Config) settings() settings {
 }
 
 func (v settings) apply(c Config) (Config, error) {
+	approved := c.pairs()
 	// Rows created before branding support inherit the file's defaults.
 	if v.Branding != nil {
 		c.Branding = *v.Branding
@@ -83,7 +87,13 @@ func (v settings) apply(c Config) (Config, error) {
 	c.Timeout = time.Duration(v.Timeout) * time.Millisecond
 	base := v.Tiers[0]
 	c.Minimum, c.RPM, c.DailyLimit, c.HigherTiers = base.Minimum, base.RPM, base.Daily, v.Tiers[1:]
-	return c, c.validate()
+	if err := c.validate(); err != nil {
+		return c, err
+	}
+	if !slices.Contains(approved, UpstreamPair{c.NewAPIURL, c.AcceleratedURL}) {
+		return c, errors.New("查询和转发地址组合未获部署授权，请先在 config.yaml 的 trusted_upstreams 中登记同一账户库的地址。")
+	}
+	return c, nil
 }
 
 type liveConfig struct {
@@ -98,6 +108,9 @@ type liveConfig struct {
 }
 
 func (s *Service) activate(c Config, row SettingsRow) {
+	if c.usesExampleRelay() {
+		log.Print("accelerated_url 仍为示例地址，转发暂不可用。请在管理后台的「站点与线路」设置加速上游")
+	}
 	ranges, _ := c.proxyRanges() // validated before publishing
 	brand, logo := c.Branding.public()
 	next := &liveConfig{
@@ -119,6 +132,9 @@ func (cfg *liveConfig) clientIP(c *gin.Context) string {
 		return remote
 	}
 	if ip, err := netip.ParseAddr(c.GetHeader("X-Real-IP")); err == nil && ip.Zone() == "" {
+		if c.GetBool("viaGateway") {
+			return ip.Unmap().String()
+		}
 		for _, prefix := range cfg.proxies {
 			if prefix.Contains(peer.Unmap()) {
 				return ip.Unmap().String()
@@ -133,10 +149,10 @@ func (s *Service) loadSettings() error {
 	if err := s.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
 		return err
 	}
+	cfg := s.cfg
 	if err := s.db.First(&row, 1).Error; err != nil {
 		return err
 	}
-	cfg := s.cfg
 	if row.Payload != "" {
 		var v settings
 		if err := json.Unmarshal([]byte(row.Payload), &v); err != nil {
@@ -147,6 +163,19 @@ func (s *Service) loadSettings() error {
 			return err
 		}
 	}
+	// Claim an existing pre-upgrade database only after validating its settings.
+	if err := s.db.Model(&SettingsRow{}).Where("id = 1 AND (namespace IS NULL OR namespace = '')").
+		Updates(map[string]any{"realm": s.cfg.AccountRealm, "namespace": token(16)}).Error; err != nil {
+		return err
+	}
+	var binding SettingsRow
+	if err := s.db.Select("realm", "namespace").First(&binding, 1).Error; err != nil {
+		return err
+	}
+	if binding.Realm != s.cfg.AccountRealm || binding.Namespace == "" {
+		return errors.New("account_realm 与现有账户库不一致；不同账户库必须使用独立的 UriExpress 数据库")
+	}
+	s.namespace = binding.Namespace
 	s.activate(cfg, row)
 	return nil
 }
@@ -165,6 +194,7 @@ func (s *Service) adminSettings(c *gin.Context) {
 	c.JSON(200, gin.H{
 		"revision": cfg.revision, "custom": cfg.custom, "values": cfg.settings(),
 		"defaults": s.cfg.settings(), "internal_http_origin": s.cfg.InternalOrigin,
+		"trusted_upstreams": s.cfg.pairs(),
 	})
 }
 
@@ -227,11 +257,19 @@ func (s *Service) saveSettings(c *gin.Context) {
 			problem(c, err)
 			return
 		}
-		if subtle.ConstantTimeCompare(passwordHash(in.Password, admin.Salt), admin.Hash) != 1 {
+		hash, err := s.hash(in.Password, admin.Salt)
+		if err != nil {
+			problem(c, err)
+			return
+		}
+		if subtle.ConstantTimeCompare(hash, admin.Hash) != 1 {
+			s.auditAdmin(c, "settings_verify", 403, uid)
 			fail(c, 403, "修改站点或安全设置需要验证当前管理员密码。")
 			return
 		}
 	}
+	s.policyMu.Lock()
+	defer s.policyMu.Unlock()
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		r := tx.Model(&SettingsRow{}).Where("id = 1 AND revision = ?", prev.revision).
 			Select("revision", "payload").Updates(row)
@@ -241,7 +279,7 @@ func (s *Service) saveSettings(c *gin.Context) {
 		if r.RowsAffected != 1 {
 			return errStale
 		}
-		return tx.Create(&Event{UID: uid, Action: action, Resource: fmt.Sprintf("v%d", row.Revision), Status: 200}).Error
+		return tx.Create(&Event{UID: uid, ActorID: uid, Action: action, Resource: fmt.Sprintf("v%d", row.Revision), Detail: settingsDiff(prev.Config, next), Status: 200}).Error
 	})
 	if errors.Is(err, errStale) {
 		fail(c, 409, err.Error())
@@ -258,6 +296,13 @@ func (s *Service) saveSettings(c *gin.Context) {
 // Public clients receive only the same fields as /api/config. Reconnecting
 // always starts with the current snapshot, including after a rolling restart.
 func (s *Service) configStream(c *gin.Context) {
+	select {
+	case s.streams <- struct{}{}:
+		defer func() { <-s.streams }()
+	default:
+		problem(c, errBusy)
+		return
+	}
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("X-Accel-Buffering", "no")
 	tick := time.NewTicker(15 * time.Second)

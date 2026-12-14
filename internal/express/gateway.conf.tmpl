@@ -3,13 +3,26 @@ map $http_upgrade $uri_connection {
     websocket upgrade;
     '' '';
 }
-upstream uri_relay {
+map $upstream_http_content_type $relay_download {
+    default attachment;
+    "~*^(application/(json|[^; ]+\\+json|octet-stream)|text/(plain|event-stream)|image/(png|jpeg|webp|gif)|audio/[^; ]+|video/[^; ]+)([; ]|$)" $upstream_http_content_disposition;
+}
+limit_conn_zone $binary_remote_addr zone=stream_clients:1m;
+limit_req_zone $binary_remote_addr zone=login_clients:1m rate=5r/s;
+{{define "control"}}
+        proxy_pass http://uri_app;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Host $host;
+        proxy_set_header X-Gateway-Secret "";
+        proxy_set_header X-UriExpress-Peer "{{.Peer}}";
+{{end}}
+{{if .Hostname}}upstream uri_relay {
     zone relay 64k;
     resolver 127.0.0.11 valid=60s ipv6=off;
     server {{.Hostname}}:{{.Port}} resolve;
     keepalive 64;
 }
-upstream uri_app {
+{{end}}upstream uri_app {
     zone app 64k;
     resolver 127.0.0.11 valid=10s ipv6=off;
     server app:8080 resolve;
@@ -20,21 +33,37 @@ server {
     resolver 127.0.0.11 valid=60s ipv6=off;
     access_log off;
     server_tokens off;
-    client_max_body_size 128m;
-    # Only published on localhost. The outer HTTPS ingress overwrites X-Real-IP.
-    set_real_ip_from 172.16.0.0/12;
-    set_real_ip_from 192.168.0.0/16;
-    set_real_ip_from 10.0.0.0/8;
+    client_max_body_size 4k;
+    limit_req_status 429;
+    limit_conn_status 429;
+    {{range .Ingress}}set_real_ip_from {{.}};
+    {{end}}
     real_ip_header X-Real-IP;
-    location / {
-        proxy_pass http://uri_app;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header Host $host;
-        proxy_set_header X-Gateway-Secret "";
+    # Discard query credentials before auth_request and its error logging.
+    if ($arg_key != "") { return 400; }
+    if ($arg_api_key != "") { return 400; }
+    if ($arg_access_token != "") { return 400; }
+    location / { {{template "control" .}} }
+    location = /api/admin/settings {
+        client_max_body_size 160k;
+        {{template "control" .}}
+    }
+    location = /api/config/stream {
+        limit_conn stream_clients 20;
+        proxy_buffering off;
+        {{template "control" .}}
+    }
+    location ~ ^/api/(user|admin)/login/?$ {
+        limit_req zone=login_clients burst=10 nodelay;
+        {{template "control" .}}
     }
     location ^~ /internal/ { return 404; }
     # Bare /v1 and /v1/ stay with the app for connection instructions.
     location ~ "^/[a-f0-9]{32}/v1/." {
+        client_max_body_size 128m;
+        # nginx error entries include the original, unredacted request line.
+        error_log /dev/null;
+        if ($http_sec_fetch_dest ~* "^(document|frame|iframe|object|embed|script|worker|sharedworker|serviceworker)$") { return 403; }
         auth_request /_verify;
         auth_request_set $verdict $upstream_status;
         auth_request_set $retry_after $upstream_http_retry_after;
@@ -62,11 +91,23 @@ server {
         proxy_set_header X-Goog-Api-Key "";
         proxy_set_header Mj-Api-Secret "";
         proxy_set_header X-Gateway-Secret "";
+        proxy_set_header X-UriExpress-Peer "";
         proxy_set_header X-Original-URI "";
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header Cookie "";
         proxy_hide_header Set-Cookie;
+        proxy_ignore_headers X-Accel-Redirect X-Accel-Buffering;
+        proxy_hide_header Content-Disposition;
+        proxy_hide_header Cache-Control;
+        proxy_hide_header Clear-Site-Data;
+        proxy_hide_header Service-Worker-Allowed;
+        proxy_hide_header Refresh;
+        proxy_hide_header Location;
+        add_header Content-Disposition $relay_download always;
+        add_header Content-Security-Policy "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Referrer-Policy no-referrer always;
         proxy_buffering off;
         proxy_request_buffering off;
         proxy_cache off;
@@ -76,6 +117,7 @@ server {
         add_header Cache-Control "no-store" always;
     }
     location @verify_error {
+        error_log /dev/null;
         add_header Retry-After $retry_after always;
         add_header Cache-Control "no-store" always;
         if ($verdict = 429) { return 429; }
@@ -85,6 +127,9 @@ server {
     }
     location = /_verify {
         internal;
+        # auth_request inherits the original Content-Length, but sends no body.
+        client_max_body_size 128m;
+        error_log /dev/null;
         proxy_pass http://uri_app/internal/auth;
         proxy_pass_request_body off;
         proxy_pass_request_headers off;
