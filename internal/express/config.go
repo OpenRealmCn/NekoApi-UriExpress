@@ -4,8 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +16,8 @@ import (
 )
 
 type Config struct {
+	Branding       Branding      `yaml:"branding"`
+	InternalOrigin string        `yaml:"internal_http_origin"`
 	PublicURL      string        `yaml:"public_url"`
 	NewAPIURL      string        `yaml:"newapi_url"`
 	AcceleratedURL string        `yaml:"accelerated_url"`
@@ -23,13 +28,15 @@ type Config struct {
 	IdentityTTL    time.Duration `yaml:"identity_ttl"`
 	Timeout        time.Duration `yaml:"newapi_timeout"`
 	RPM            int           `yaml:"requests_per_minute"`
+	DailyLimit     int64         `yaml:"daily_request_limit"`
+	HigherTiers    []Tier        `yaml:"vip_tiers"`
 	Retention      int           `yaml:"log_retention_days"`
 	SecureCookies  bool          `yaml:"secure_cookies"`
 	Proxies        []string      `yaml:"trusted_proxies"`
 }
 
 func LoadConfig(name string) (Config, error) {
-	c := Config{Minimum: -1, SecureCookies: true}
+	c := Config{Minimum: -1, SecureCookies: true, Branding: Branding{Name: "UriExpress", Color: "#175cd3"}}
 	f, err := os.Open(name)
 	if err != nil {
 		return c, err
@@ -40,22 +47,90 @@ func LoadConfig(name string) (Config, error) {
 	if err = dec.Decode(&c); err != nil {
 		return c, err
 	}
-	if !strings.HasSuffix(c.AcceleratedURL, "/v1") {
-		return c, errors.New("accelerated_url must end with /v1")
+	return c, c.validate()
+}
+
+var originHost = regexp.MustCompile(`^[a-zA-Z0-9.-]+(:[0-9]{1,5})?$`)
+var dockerOrigin = regexp.MustCompile(`^http://[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}:[1-9][0-9]{0,4}$`)
+
+func (c Config) validate() error {
+	if err := c.Branding.validate(); err != nil {
+		return err
 	}
-	for _, raw := range []string{c.PublicURL, c.NewAPIURL, strings.TrimSuffix(c.AcceleratedURL, "/v1")} {
-		u, e := url.Parse(raw)
-		if e != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery ||
-			(u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1"))) {
-			return c, fmt.Errorf("public_url and newapi_url require HTTPS origins without a path (HTTP only on localhost)")
+	// Only the deployment file can opt a named Docker service into HTTP.
+	// The admin panel may select this exact origin, never a new HTTP host.
+	if c.InternalOrigin != "" {
+		u, err := url.Parse(c.InternalOrigin)
+		if err != nil || !dockerOrigin.MatchString(c.InternalOrigin) || !strings.ContainsAny(u.Hostname(), "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+			return errors.New("internal_http_origin 应为 http://容器名:端口，不含路径。")
+		}
+		port, _ := strconv.Atoi(u.Port())
+		if port > 65535 {
+			return errors.New("内网端口必须在 1 到 65535 之间。")
 		}
 	}
-	if strings.EqualFold(c.PublicURL, c.NewAPIURL) || c.QuotaPerUnit < 1 || c.Minimum < 0 || c.Minimum > math.MaxInt64/c.QuotaPerUnit ||
-		c.ResetCooldown < 0 || c.SessionTTL < time.Minute || c.SessionTTL > 24*time.Hour || c.IdentityTTL < 0 || c.IdentityTTL > 5*time.Minute ||
-		c.Timeout < time.Second || c.Timeout > 25*time.Second || c.RPM < 0 || c.Retention < 1 || c.Retention > 3650 {
-		return c, errors.New("invalid origins, quota, duration, limit or retention in config")
+	if _, err := c.proxyRanges(); err != nil {
+		return err
 	}
-	return c, nil
+	if !strings.HasSuffix(c.AcceleratedURL, "/v1") {
+		return errors.New("加速上游地址必须以 /v1 结尾。")
+	}
+	for i, raw := range []string{c.PublicURL, c.NewAPIURL, strings.TrimSuffix(c.AcceleratedURL, "/v1")} {
+		if i != 0 && c.InternalOrigin != "" && raw == c.InternalOrigin {
+			continue
+		}
+		u, e := url.Parse(raw)
+		if e != nil || !originHost.MatchString(u.Host) || raw != u.Scheme+"://"+u.Host ||
+			(u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"))) {
+			return errors.New("请填写 HTTPS 站点地址，不含路径、登录信息或参数。内网 HTTP 需与部署文件中指定的容器地址一致。")
+		}
+		if port := u.Port(); port != "" {
+			if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+				return errors.New("端口必须在 1 到 65535 之间。")
+			}
+		}
+	}
+	if strings.EqualFold(c.PublicURL, c.NewAPIURL) || strings.EqualFold(c.PublicURL, strings.TrimSuffix(c.AcceleratedURL, "/v1")) {
+		return errors.New("对外地址不能与 New API 或加速上游相同。")
+	}
+	if c.QuotaPerUnit < 1 || c.QuotaPerUnit > 1e12 || c.ResetCooldown < 0 || c.SessionTTL < time.Minute ||
+		c.SessionTTL > 24*time.Hour || c.IdentityTTL < 0 || c.IdentityTTL > 5*time.Minute ||
+		c.Timeout < time.Second || c.Timeout > 25*time.Second || c.Retention < 1 || c.Retention > 3650 {
+		return errors.New("请检查额度换算、冷却时间、会话时长、缓存时间、请求超时和日志保留天数。")
+	}
+	if len(c.HigherTiers) >= 20 {
+		return errors.New("最多可设置 20 个会员等级。")
+	}
+	previous := int64(-1)
+	for i, tier := range c.tiers() {
+		if tier.Minimum <= previous || tier.Minimum > math.MaxInt64/c.QuotaPerUnit {
+			return fmt.Errorf("请检查 VIP %d 的消费门槛。金额应从零或正整数开始，逐级递增。", i+1)
+		}
+		if tier.RPM < 0 || tier.RPM > 1000000 || tier.Daily < 0 || tier.Daily > 1e10 {
+			return fmt.Errorf("VIP %d 的每分钟上限应为 0–1,000,000，每日上限应为 0–100 亿。", i+1)
+		}
+		previous = tier.Minimum
+	}
+	return nil
 }
 
 func (c Config) threshold() int64 { return c.QuotaPerUnit * c.Minimum }
+
+func (c Config) proxyRanges() ([]netip.Prefix, error) {
+	if len(c.Proxies) > 64 {
+		return nil, errors.New("可信代理不能超过 64 项。")
+	}
+	ranges := make([]netip.Prefix, 0, len(c.Proxies))
+	for _, value := range c.Proxies {
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil {
+			ip, e := netip.ParseAddr(value)
+			if e != nil || ip.Zone() != "" {
+				return nil, errors.New("可信代理须为 IP 地址或 CIDR 网段，每行一项。")
+			}
+			prefix = netip.PrefixFrom(ip, ip.BitLen())
+		}
+		ranges = append(ranges, prefix)
+	}
+	return ranges, nil
+}

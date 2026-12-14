@@ -1,9 +1,53 @@
+export type Tier = {
+  minimum: number
+  rpm: number
+  daily_limit: number
+}
+export type Branding = {
+  name: string
+  logo: string
+  announcement: string
+  color: string
+}
+export type Membership = Tier & {
+  level: number
+  next: Tier | null
+  minute_used: number
+  daily_used: number
+  daily_remaining: number | null
+  resets_at: string
+}
 export type Config = {
+  branding: Branding
+  revision: number
+  tiers: Tier[]
   minimum: number
   unit: number
   public_url: string
   cooldown_hours: number
   session_minutes: number
+}
+export type Settings = {
+  branding: Branding
+  secure_cookies: boolean
+  trusted_proxies: string[]
+  public_url: string
+  newapi_url: string
+  accelerated_url: string
+  unit: number
+  cooldown_seconds: number
+  session_seconds: number
+  cache_seconds: number
+  timeout_ms: number
+  retention: number
+  tiers: Tier[]
+}
+export type SettingsInfo = {
+  internal_http_origin: string
+  revision: number
+  custom: boolean
+  values: Settings
+  defaults: Settings
 }
 export type Profile = {
   uid: number
@@ -13,6 +57,7 @@ export type Profile = {
   granted: boolean
   blocked: boolean
   rpm: number | null
+  membership: Membership | null
   updated_at: string
   next_reset: string | null
 }
@@ -52,3 +97,4 @@ export async function api<T>(path: string, data?: unknown): Promise<T> {
 }
 export const money = (n: number) => '$' + n.toLocaleString('en-US', { maximumFractionDigits: 6 })
 export const date = (s: string) => new Date(s).toLocaleString('zh-CN', { hour12: false })
+export const limit = (n: number) => (n === 0 ? '不限' : n.toLocaleString('zh-CN'))

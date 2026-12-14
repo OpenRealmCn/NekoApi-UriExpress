@@ -7,3 +7,4 @@ include:
       - ./deploy/compose/app.yaml
       - ./deploy/compose/mysql-${MYSQL_MODE:-local}.yaml
       - ./deploy/compose/redis-${REDIS_MODE:-local}.yaml
+      - ./deploy/compose/network${NEWAPI_NETWORK:+-shared}.yaml

@@ -12,14 +12,18 @@ import (
 )
 
 type Account struct {
-	UID       int64      `gorm:"primaryKey;autoIncrement:false" json:"uid"`
-	Used      *int64     `json:"used"`
-	Route     *string    `gorm:"size:32;uniqueIndex" json:"-"`
-	Blocked   bool       `json:"blocked"`
-	Granted   bool       `json:"granted"`
-	RPM       *int       `json:"rpm"`
-	ResetAt   *time.Time `json:"reset_at"`
-	UpdatedAt time.Time  `json:"updated_at"`
+	UID          int64      `gorm:"primaryKey;autoIncrement:false" json:"uid"`
+	Used         *int64     `json:"used"`
+	Route        *string    `gorm:"size:32;uniqueIndex" json:"-"`
+	Blocked      bool       `json:"blocked"`
+	Granted      bool       `json:"granted"`
+	RPM          *int       `json:"rpm"`
+	MinuteWindow int64      `gorm:"not null;default:0" json:"-"`
+	MinuteCount  int64      `gorm:"not null;default:0" json:"-"`
+	DayWindow    int64      `gorm:"not null;default:0" json:"-"`
+	DayCount     int64      `gorm:"not null;default:0" json:"-"`
+	ResetAt      *time.Time `json:"reset_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }
 type Event struct {
 	ID        uint64    `json:"id"`
@@ -49,18 +53,19 @@ func (a Account) eligible(c Config) bool {
 
 type Profile struct {
 	Account
-	Base      string     `json:"base_url"`
-	Eligible  bool       `json:"eligible"`
-	NextReset *time.Time `json:"next_reset"`
+	Base       string      `json:"base_url"`
+	Eligible   bool        `json:"eligible"`
+	NextReset  *time.Time  `json:"next_reset"`
+	Membership *Membership `json:"membership"`
 }
 
-func (s *Service) profile(a Account, canRead bool) Profile {
-	p := Profile{Account: a, Eligible: a.eligible(s.cfg)}
+func (cfg Config) profile(a Account, canRead bool) Profile {
+	p := Profile{Account: a, Eligible: a.eligible(cfg), Membership: a.membership(cfg, time.Now())}
 	if p.Eligible && a.Route != nil {
-		p.Base = s.cfg.PublicURL + "/" + *a.Route + "/v1"
+		p.Base = cfg.PublicURL + "/" + *a.Route + "/v1"
 	}
 	if a.ResetAt != nil {
-		next := a.ResetAt.Add(s.cfg.ResetCooldown)
+		next := a.ResetAt.Add(cfg.ResetCooldown)
 		p.NextReset = &next
 	}
 	if !canRead {
@@ -77,6 +82,7 @@ var (
 // Each account owns one nullable unique path. Both issuing and rotating
 // paths lock the same row, so a concurrent login cannot resurrect an old one.
 func (s *Service) change(ctx context.Context, id Identity, action string, rpm *int) (Account, error) {
+	cfg := s.active.Load().Config
 	var a Account
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if action == "bind" {
@@ -89,7 +95,7 @@ func (s *Service) change(ctx context.Context, id Identity, action string, rpm *i
 		}
 		now := time.Now()
 		switch action {
-		case "bind":
+		case "bind", "issue":
 			if a.Blocked {
 				return errBlocked
 			}
@@ -107,7 +113,7 @@ func (s *Service) change(ctx context.Context, id Identity, action string, rpm *i
 		case "limit":
 			a.RPM = rpm
 		case "reset", "admin_reset":
-			if !a.eligible(s.cfg) || a.Route == nil || (action == "reset" && a.ResetAt != nil && a.ResetAt.Add(s.cfg.ResetCooldown).After(now)) {
+			if !a.eligible(cfg) || a.Route == nil || (action == "reset" && a.ResetAt != nil && a.ResetAt.Add(cfg.ResetCooldown).After(now)) {
 				return errReset
 			}
 			a.Route = nil
@@ -115,7 +121,7 @@ func (s *Service) change(ctx context.Context, id Identity, action string, rpm *i
 		default:
 			return errors.New("invalid action")
 		}
-		if a.eligible(s.cfg) && a.Route == nil {
+		if a.eligible(cfg) && a.Route == nil {
 			path := token(16)
 			a.Route = &path
 		}

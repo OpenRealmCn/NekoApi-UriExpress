@@ -7,7 +7,7 @@ import sys
 
 compose = sys.argv[1:] or ["docker", "compose"]
 for mysql, redis in itertools.product(("local", "remote"), repeat=2):
-    env = dict(os.environ, MYSQL_MODE=mysql, REDIS_MODE=redis)
+    env = dict(os.environ, MYSQL_MODE=mysql, REDIS_MODE=redis, NEWAPI_NETWORK="")
     local = set()
     if mysql == "local":
         local.add("mysql")
@@ -23,6 +23,7 @@ for mysql, redis in itertools.product(("local", "remote"), repeat=2):
         config = json.loads(subprocess.check_output([*compose, "config", "--format", "json"], env=env))
         services = config["services"]
         assert set(services) == {"app", "gateway"} | local
+        assert "newapi" not in config["networks"]
         assert services["app"]["image"] == services["gateway"]["image"] == image
         assert ("mysql-data" in config.get("volumes", {})) == ("mysql" in local)
         deps = services["app"].get("depends_on", {})
@@ -35,4 +36,10 @@ for mysql, redis in itertools.product(("local", "remote"), repeat=2):
             assert settings["MYSQL_TLS"] == "true"
         if redis == "remote":
             assert settings["REDIS_TLS"] == "true" and not settings["REDIS_PASSWORD"]
-    print(f"MySQL={mysql}, Redis={redis}: {', '.join(sorted(services))}")
+    env["NEWAPI_NETWORK"] = "example-1panel-network"
+    config = json.loads(subprocess.check_output([*compose, "config", "--format", "json"], env=env))
+    network = config["networks"]["newapi"]
+    assert network["external"] and network["name"] == env["NEWAPI_NETWORK"]
+    for name, service in config["services"].items():
+        assert set(service["networks"]) == ({"default"} if name in local else {"default", "newapi"})
+    print(f"MySQL={mysql}, Redis={redis}: {', '.join(sorted(services))}; private/shared networks OK")

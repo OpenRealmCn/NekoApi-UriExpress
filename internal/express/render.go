@@ -15,9 +15,11 @@ var gatewayTemplate string
 
 func RenderGateway(w io.Writer, c Config, secret string) error {
 	u, err := url.Parse(c.AcceleratedURL)
-	if err != nil || !regexp.MustCompile(`^[a-zA-Z0-9.-]+(:[0-9]{1,5})?$`).MatchString(u.Host) ||
-		!regexp.MustCompile(`^[A-Za-z0-9_-]{32,128}$`).MatchString(secret) {
+	if err != nil || !regexp.MustCompile(`^[A-Za-z0-9_-]{32,128}$`).MatchString(secret) {
 		return errors.New("invalid upstream host or gateway secret format")
+	}
+	if !originHost.MatchString(u.Host) && !(dockerOrigin.MatchString(c.InternalOrigin) && c.AcceleratedURL == c.InternalOrigin+"/v1") {
+		return errors.New("invalid upstream host")
 	}
 	if strings.EqualFold(c.PublicURL, strings.TrimSuffix(c.AcceleratedURL, "/v1")) {
 		return errors.New("accelerated_url must not point back to public_url")
@@ -33,5 +35,5 @@ func RenderGateway(w io.Writer, c Config, secret string) error {
 	if err != nil {
 		return err
 	}
-	return t.Execute(w, map[string]string{"Secret": secret, "Host": u.Host, "Hostname": u.Hostname(), "Port": port, "Scheme": u.Scheme})
+	return t.Execute(w, map[string]string{"Secret": secret, "Hostname": u.Hostname(), "Port": port})
 }

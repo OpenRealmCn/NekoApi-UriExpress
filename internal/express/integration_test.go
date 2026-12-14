@@ -136,6 +136,15 @@ func TestKeyFlow(t *testing.T) {
 	if me(login("sk-userBBBB")).Eligible {
 		t.Fatal("token usage mistaken for account usage")
 	}
+	models := httptest.NewRequest("GET", "/internal/auth", nil)
+	models.Header.Set("X-Gateway-Secret", s.gateway)
+	models.Header.Set("X-Original-URI", strings.TrimPrefix(base, s.cfg.PublicURL)+"/models")
+	models.Header.Set("Authorization", "Bearer sk-userAAAA")
+	result := httptest.NewRecorder()
+	h.ServeHTTP(result, models)
+	if result.Code != 204 || result.Header().Get("X-Relay-URI") != "/v1/models" || result.Header().Get("X-Relay-Authorization") != "Bearer sk-userAAAA" {
+		t.Fatalf("model list not authorized for the issued Base URL: %d", result.Code)
+	}
 	check := func(path string, key string, status int) {
 		t.Helper()
 		r := httptest.NewRequest("GET", "/internal/auth", nil)
@@ -173,6 +182,36 @@ func TestKeyFlow(t *testing.T) {
 	call("/api/admin/accounts/42", `{"action":"limit","rpm":1}`, admin, 200)
 	check(b.Base, "sk-userBBBB", 204)
 	check(b.Base, "sk-userBBBB", 429)
+}
+
+func TestBaseURLInfo(t *testing.T) {
+	_, h := fixture(t)
+	base := "/" + strings.Repeat("a", 32) + "/v1"
+	for _, tc := range []struct {
+		path, accept string
+		want         int
+	}{
+		{base + "?key=private", "text/html", 302},
+		{base + "/", "text/html", 302},
+		{base, "*/*", 200},
+		{base + "/", "application/json", 200},
+		{"/bad/v1", "text/html", 404},
+		{base + "/models", "text/html", 404}, // Only the gateway handles real API calls.
+	} {
+		req := httptest.NewRequest("GET", tc.path, nil)
+		req.Header.Set("Accept", tc.accept)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != tc.want || w.Header().Get("X-Relay-URI") != "" {
+			t.Errorf("%s: got %d, want %d", tc.path, w.Code, tc.want)
+		}
+		if tc.want == 302 && (w.Header().Get("Location") != "/docs" || w.Header().Get("Referrer-Policy") != "no-referrer") {
+			t.Error("guide redirect must not forward the private URL")
+		}
+		if tc.want == 200 && (!json.Valid(w.Body.Bytes()) || !strings.Contains(w.Body.String(), "/models")) {
+			t.Error("missing connection instructions")
+		}
+	}
 }
 
 func TestGatewayRejectsAmbiguousCredentials(t *testing.T) {

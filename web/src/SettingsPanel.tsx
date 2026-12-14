@@ -1,0 +1,334 @@
+import { useEffect, useState } from 'react'
+import {
+  Alert,
+  Button,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  FormControlLabel,
+  Paper,
+  Switch,
+  TextField,
+} from '@mui/material'
+import Add from '@mui/icons-material/AddRounded'
+import { api, Failure, type Settings, type SettingsInfo, type Tier } from './api'
+import BrandEditor from './BrandEditor'
+
+const sites = [
+  ['public_url', '对外地址', '用于生成专属地址，不含路径'],
+  ['newapi_url', 'New API 站点', '用于验证账户和查询消费'],
+  ['accelerated_url', '加速上游', '用于转发请求，末尾保留 /v1'],
+] as const
+const limits = [
+  ['unit', '每美元对应额度', 1, 1e12],
+  ['cooldown_seconds', '地址重置间隔（秒）', 0, 31536000],
+  ['session_seconds', '新会话有效期（秒）', 60, 86400],
+  ['cache_seconds', '账户归属缓存（秒）', 0, 300],
+  ['timeout_ms', 'New API 超时（毫秒）', 1000, 25000],
+  ['retention', '日志保留天数', 1, 3650],
+] as const
+const fields = [
+  ['minimum', '最低累计消费（美元）', Number.MAX_SAFE_INTEGER],
+  ['rpm', '每分钟请求上限', 1000000],
+  ['daily_limit', '每日请求上限', 1e10],
+] as const
+
+type Props = { revision: number; onExpired: (e: Error) => void }
+
+export default function SettingsPanel({ revision, onExpired }: Props) {
+  const [info, setInfo] = useState<SettingsInfo>()
+  const [draft, setDraft] = useState<Settings>()
+  const [busy, setBusy] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+  const [restore, setRestore] = useState(false)
+  const [password, setPassword] = useState('')
+  const [reload, setReload] = useState(0)
+  const dirty = !!info && JSON.stringify(draft) !== JSON.stringify(info.values)
+  const stale = !!info && revision > info.revision
+
+  const accept = (data: SettingsInfo) => {
+    setInfo(data)
+    setDraft(data.values)
+    setError('')
+    setPassword('')
+    setRestore(false)
+  }
+  const fail = (e: Error) => {
+    if (e instanceof Failure && e.status === 401) onExpired(e)
+    else setError(e.message)
+  }
+  useEffect(() => {
+    if (dirty || busy || uploading || (info && !stale)) return
+    let live = true
+    api<SettingsInfo>('admin/settings')
+      .then((data) => {
+        if (live) accept(data)
+      })
+      .catch((e) => {
+        if (live) fail(e)
+      })
+    return () => {
+      live = false
+    }
+  }, [stale, dirty, busy, uploading, reload])
+
+  function resetDraft() {
+    setInfo(undefined)
+    setDraft(undefined)
+    setError('')
+    setMessage('')
+    setReload((n) => n + 1)
+  }
+  if (!info || !draft) {
+    return error ? (
+      <Alert severity="error" action={<Button onClick={resetDraft}>重试</Button>}>
+        {error}
+      </Alert>
+    ) : (
+      <CircularProgress />
+    )
+  }
+  const needsPassword = (values: Settings) =>
+    sites.some(([key]) => values[key] !== info.values[key]) ||
+    values.secure_cookies !== info.values.secure_cookies ||
+    values.trusted_proxies.join('\n') !== info.values.trusted_proxies.join('\n')
+  const edit = (fields: Partial<Settings>) => {
+    setDraft({ ...draft, ...fields })
+    setMessage('')
+    setError('')
+  }
+  const editTier = (i: number, field: keyof Tier, value: number) =>
+    edit({ tiers: draft.tiers.map((t, j) => (j === i ? { ...t, [field]: value } : t)) })
+  const save = async (reset: boolean) => {
+    setBusy(true)
+    setError('')
+    setMessage('')
+    try {
+      const data = await api<SettingsInfo>('admin/settings', {
+        revision: info.revision,
+        ...(reset ? { restore: true } : { values: draft }),
+        ...(needsPassword(reset ? info.defaults : draft) && { password }),
+      })
+      accept(data)
+      setMessage(reset ? '已恢复文件配置。' : '设置已保存，新请求将使用最新规则。')
+    } catch (e) {
+      fail(e as Error)
+    } finally {
+      setBusy(false)
+      setPassword('')
+    }
+  }
+  const passwordField = (
+    <TextField
+      label="当前管理员密码"
+      required
+      type="password"
+      value={password}
+      autoComplete="current-password"
+      helperText="更改站点或安全设置时需要验证管理员身份。"
+      onChange={(e) => setPassword(e.target.value)}
+    />
+  )
+  return (
+    <form
+      className="settings"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (dirty && !busy && !uploading && !stale) save(false)
+      }}
+    >
+      <fieldset disabled={busy}>
+        <BrandEditor
+          brand={draft.branding}
+          uploading={uploading}
+          setUploading={setUploading}
+          edit={(patch) => {
+            setDraft((current) => current && { ...current, branding: { ...current.branding, ...patch } })
+            setMessage('')
+            setError('')
+          }}
+        />
+        <Paper className="card" elevation={0}>
+          <div className="row">
+            <h3>会员等级</h3>
+            <Button
+              variant="outlined"
+              startIcon={<Add />}
+              disabled={draft.tiers.length >= 20}
+              onClick={() => {
+                const last = draft.tiers[draft.tiers.length - 1]
+                edit({ tiers: [...draft.tiers, { ...last, minimum: NaN }] })
+              }}
+            >
+              添加等级
+            </Button>
+          </div>
+          <p>VIP 1 的消费门槛即开通条件。各档门槛须逐级提高，请求上限填 0 表示不限。</p>
+          {draft.tiers.map((tier, i) => (
+            <div className="tier-edit" role="group" aria-label={`VIP ${i + 1}`} key={i}>
+              <span className="vip">VIP {i + 1}</span>
+              {fields.map(([key, label, max]) => (
+                <TextField
+                  key={key}
+                  size="small"
+                  type="number"
+                  required
+                  label={label}
+                  value={Number.isNaN(tier[key]) ? '' : tier[key]}
+                  slotProps={{ htmlInput: { min: 0, max, step: 1 } }}
+                  onChange={(e) => editTier(i, key, (e.target as HTMLInputElement).valueAsNumber)}
+                />
+              ))}
+              {i > 0 && (
+                <Button
+                  color="error"
+                  aria-label={`移除 VIP ${i + 1}`}
+                  onClick={() => edit({ tiers: draft.tiers.filter((_, j) => j !== i) })}
+                >
+                  移除
+                </Button>
+              )}
+            </div>
+          ))}
+          <p>同一账户共享额度。已用次数会保留到下次重置，个人限流优先于等级的每分钟上限。</p>
+        </Paper>
+        <Paper className="card" elevation={0}>
+          <h3>站点与线路</h3>
+          <p>请确保查询和转发使用同一套 New API 账户。保存后，已有连接可继续使用，新请求切换到新地址。</p>
+          {info.internal_http_origin && (
+            <div className="row origin-shortcut">
+              <span>可用内网地址：{info.internal_http_origin}</span>
+              <Button
+                onClick={() =>
+                  edit({
+                    newapi_url: info.internal_http_origin,
+                    accelerated_url: info.internal_http_origin + '/v1',
+                  })
+                }
+              >
+                使用容器直连
+              </Button>
+            </div>
+          )}
+          <div className="settings-grid">
+            {sites.map(([key, label, hint]) => (
+              <TextField
+                key={key}
+                label={label}
+                required
+                type="url"
+                value={draft[key]}
+                helperText={hint}
+                onChange={(e) => edit({ [key]: e.target.value.trim() })}
+              />
+            ))}
+          </div>
+        </Paper>
+        <Paper className="card" elevation={0}>
+          <h3>用量与会话</h3>
+          <div className="settings-grid">
+            {limits.map(([key, label, min, max]) => (
+              <TextField
+                key={key}
+                type="number"
+                required
+                label={label}
+                value={Number.isNaN(draft[key]) ? '' : draft[key]}
+                slotProps={{ htmlInput: { min, max, step: 1 } }}
+                onChange={(e) => edit({ [key]: (e.target as HTMLInputElement).valueAsNumber })}
+              />
+            ))}
+          </div>
+        </Paper>
+        <Paper className="card" elevation={0}>
+          <h3>会话安全与代理</h3>
+          <p>Cookie 策略在下次登录时生效。仅信任会覆盖 X-Real-IP 的反向代理。</p>
+          <div className="settings-grid">
+            <FormControlLabel
+              label="仅通过 HTTPS 发送 Cookie"
+              control={
+                <Switch
+                  checked={draft.secure_cookies}
+                  onChange={(_, checked) => edit({ secure_cookies: checked })}
+                />
+              }
+            />
+            <TextField
+              label="可信代理"
+              multiline
+              minRows={3}
+              value={draft.trusted_proxies.join('\n')}
+              helperText="每行一个 IP 或 CIDR 网段，留空表示不信任代理。"
+              onChange={(e) => edit({ trusted_proxies: e.target.value ? e.target.value.split('\n') : [] })}
+            />
+            {needsPassword(draft) && !restore && passwordField}
+          </div>
+        </Paper>
+      </fieldset>
+      <Paper className="settings-bar" elevation={0}>
+        {stale && <Alert severity="warning">有更新的配置。请重新加载后再编辑，未保存的修改将被放弃。</Alert>}
+        {error && !restore && <Alert severity="error">{error}</Alert>}
+        {message && (
+          <Alert className="settings-notice" severity="success">
+            {message}
+          </Alert>
+        )}
+        <div className="row">
+          <span>
+            {info.custom ? '后台配置' : '文件配置'} · 版本 {info.revision}
+            {dirty && ' · 有未保存的修改'}
+          </span>
+          <div className="settings-actions">
+            <Button
+              color="inherit"
+              disabled={!info.custom || busy || uploading || stale}
+              onClick={() => {
+                setRestore(true)
+                setError('')
+                setPassword('')
+              }}
+            >
+              恢复文件配置
+            </Button>
+            <Button onClick={resetDraft} disabled={busy || uploading}>
+              {stale ? '重新加载' : '撤销修改'}
+            </Button>
+            <Button variant="contained" type="submit" disabled={!dirty || busy || uploading || stale}>
+              {busy ? '正在保存…' : '保存并应用'}
+            </Button>
+          </div>
+        </div>
+      </Paper>
+      <Dialog open={restore} onClose={() => !busy && setRestore(false)}>
+        <DialogTitle>恢复文件配置？</DialogTitle>
+        <DialogContent>
+          <p>
+            将改用当前部署文件中的 {info.defaults.tiers.length}{' '}
+            个等级及站点设置。此操作会替换已保存的后台配置和当前草稿，保留已用次数。
+          </p>
+          {needsPassword(info.defaults) && <div style={{ marginTop: 20 }}>{passwordField}</div>}
+          {error && <Alert severity="error">{error}</Alert>}
+        </DialogContent>
+        <DialogActions>
+          <Button
+            disabled={busy}
+            onClick={() => {
+              setRestore(false)
+              setPassword('')
+              setError('')
+            }}
+          >
+            取消
+          </Button>
+          <Button variant="contained" disabled={busy || stale} onClick={() => save(true)}>
+            确认恢复
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </form>
+  )
+}

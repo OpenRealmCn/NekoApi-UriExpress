@@ -41,7 +41,8 @@ func problem(c *gin.Context, e error) {
 func (s *Service) startSession(c *gin.Context, role string, v session, expires int64) {
 	raw, _ := json.Marshal(v)
 	sid := token(32)
-	ttl := s.cfg.SessionTTL
+	cfg := s.active.Load()
+	ttl := cfg.SessionTTL
 	if expires > 0 {
 		ttl = min(ttl, time.Until(time.Unix(expires, 0)))
 	}
@@ -58,7 +59,7 @@ func (s *Service) startSession(c *gin.Context, role string, v session, expires i
 		s.cache.Del(ctx, s.digest(role+":"+old))
 	}
 	c.SetSameSite(http.SameSiteStrictMode)
-	c.SetCookie("uri_"+role, sid, int(ttl.Seconds()), "/api/"+role, "", s.cfg.SecureCookies, true)
+	c.SetCookie("uri_"+role, sid, int(ttl.Seconds()), "/api/"+role, "", cfg.SecureCookies, true)
 	c.Status(204)
 }
 
@@ -91,14 +92,15 @@ func (s *Service) logout(role string) gin.HandlerFunc {
 			problem(c, err)
 			return
 		}
-		c.SetCookie("uri_"+role, "", -1, "/api/"+role, "", s.cfg.SecureCookies, true)
+		c.SetCookie("uri_"+role, "", -1, "/api/"+role, "", s.active.Load().SecureCookies, true)
 		c.Status(204)
 	}
 }
 func (s *Service) login(role string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx := c.Request.Context()
-		limited, err := s.over(ctx, role+":"+c.ClientIP(), 10)
+		cfg := s.active.Load()
+		limited, err := s.over(ctx, role+":"+cfg.clientIP(c), 10)
 		if err != nil {
 			problem(c, err)
 			return
@@ -125,7 +127,7 @@ func (s *Service) login(role string) gin.HandlerFunc {
 			s.startSession(c, role, session{UID: int64(a.ID)}, 0)
 			return
 		}
-		id, err := s.lookup(ctx, strings.TrimSpace(in.Key), true)
+		id, err := s.lookup(ctx, cfg, strings.TrimSpace(in.Key), true)
 		if err != nil {
 			problem(c, err)
 			return

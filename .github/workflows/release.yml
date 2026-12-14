@@ -22,6 +22,8 @@ jobs:
       - name: Build and run unit and integration tests
         run: |
           sh deploy/init.sh
+          # The isolated smoke test uses loopback HTTP and a synthetic login.
+          sed -i 's/^secure_cookies: true/secure_cookies: false/' config.yaml
           docker compose config --quiet
           python3 deploy/check-compose.py
           docker compose build app
@@ -34,6 +36,7 @@ jobs:
         env:
           # Reuse the running databases as external endpoints on the test network.
           COMPOSE_IGNORE_ORPHANS: "true"
+          GATEWAY_PORT: "18080"
           MYSQL_MODE: remote
           MYSQL_ADDR: mysql:3306
           MYSQL_ROOT_PASSWORD: ""
@@ -42,6 +45,17 @@ jobs:
           REDIS_USERNAME: default
           REDIS_DB: "1"
         run: |
+          docker compose up -d --no-build --pull never --force-recreate --wait --wait-timeout 180
+          python3 deploy/smoke.py
+      - name: Verify direct routing across the New API network
+        env:
+          NEWAPI_NETWORK: uriexpress-origin-ci
+        run: |
+          docker network create "$NEWAPI_NETWORK"
+          docker run --detach --name uri-ci-new-api --network "$NEWAPI_NETWORK" \
+            -v "$PWD/deploy/test-origin.conf:/etc/nginx/conf.d/default.conf:ro" \
+            --entrypoint nginx uriexpress:local -g 'daemon off;'
+          sed -i 's|^internal_http_origin:.*|internal_http_origin: http://uri-ci-new-api:3000|' config.yaml
           docker compose up -d --no-build --pull never --force-recreate --wait --wait-timeout 180
           python3 deploy/smoke.py
       - uses: actions/setup-go@v5
@@ -68,4 +82,7 @@ jobs:
           docker push "$image:latest"
       - name: Shut down isolated test stack
         if: always()
-        run: docker compose down
+        run: |
+          docker compose down
+          docker rm -f uri-ci-new-api || true
+          docker network rm uriexpress-origin-ci || true

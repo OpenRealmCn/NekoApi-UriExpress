@@ -1,13 +1,16 @@
+import base64
 import os
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
 url = sys.argv[1]
 with sync_playwright() as runner:
     browser = runner.chromium.launch(headless=True, executable_path=os.getenv("TEST_CHROMIUM"))
-    page = browser.new_page(viewport={"width": 1440, "height": 960})
+    context = browser.new_context(viewport={"width": 1440, "height": 960}, locale="zh-CN")
+    page = context.new_page()
     page.add_init_script("""
         Object.defineProperty(navigator, "clipboard", {value: {
           writeText: async value => { window.testCopy = value }
@@ -18,13 +21,52 @@ with sync_playwright() as runner:
     page.on("pageerror", lambda exc: errors.append(str(exc)))
     for width, height in [(1440, 960), (390, 844)]:
         page.set_viewport_size({"width": width, "height": height})
-        page.goto(url, wait_until="networkidle")
+        page.goto(url)
+        page.get_by_role("button", name="验证账户").wait_for()
+        page.evaluate("document.fonts.ready")
+        assert not page.locator('a[href="/admin"]').count()
+        assert page.locator(".tier-table tbody tr").count() == 1
+        assert page.evaluate("document.fonts.check('16px \"Noto Sans SC Variable\"', '会员')")
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.locator('.scene[data-running="true"]').wait_for()
+        assert page.locator(".journey").evaluate("el => getComputedStyle(el).animationName") == "glide"
         if folder := os.environ.get("BROWSER_SCREENSHOTS"):
             Path(folder).mkdir(parents=True, exist_ok=True)
+            page.evaluate("Promise.all(document.getAnimations().filter(a => a.animationName === 'welcome').map(a => a.finished))")
             page.screenshot(path=Path(folder) / f"home-{width}.png", full_page=True)
     def button(name):
         page.get_by_role("button", name=name, exact=True).click()
+
+    button("暂停列车动画")
+    assert page.locator(".journey").evaluate("el => getComputedStyle(el).animationPlayState") == "paused"
+    button("播放列车动画")
+    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+    page.locator('.scene[data-running="false"]').wait_for()
+    page.evaluate("window.scrollTo(0, 0)")
+    page.locator('.scene[data-running="true"]').wait_for()
+    page.emulate_media(reduced_motion="reduce")
+    assert page.locator(".journey").evaluate("el => getComputedStyle(el).animationName") == "none"
+    button("切换主题")
+    assert page.locator(".frame.dark").count() == 1
+    assert page.locator(".primary").evaluate("el => getComputedStyle(el).transitionDuration") == "0s"
+    button("切换主题")
+    page.emulate_media(reduced_motion="no-preference")
+
+    # Simulate a public HTTP ingress without sending requests to a real domain.
+    entry = browser.new_page()
+    def serve_local(route):
+        path = route.request.url.split("/", 3)[3]
+        if path == "api/config/stream":
+            route.fulfill(status=204)
+            return
+        route.fulfill(response=entry.request.get(url + "/" + path))
+
+    entry.route("http://fast.example.com/**", serve_local)
+    entry.route("https://fast.example.com/**", serve_local)
+    entry.goto("http://fast.example.com/admin")
+    entry.wait_for_url("https://fast.example.com/admin", timeout=5000)
+    entry.get_by_role("button", name="登录").wait_for(timeout=5000)
+    entry.close()
 
     page.get_by_label("API 密钥").fill("sk-userBBBB")
     button("验证账户")
@@ -36,6 +78,7 @@ with sync_playwright() as runner:
     page.get_by_label("API 密钥").fill("sk-userAAAA")
     button("验证账户")
     page.wait_for_url("**/dashboard")
+    page.get_by_role("heading", name="VIP 1").wait_for()
     old = page.locator(".copybox code").inner_text()
     if folder:
         page.screenshot(path=Path(folder) / "dashboard.png", full_page=True)
@@ -43,20 +86,112 @@ with sync_playwright() as runner:
     button("复制")
     page.get_by_text("已复制").wait_for()
     assert page.evaluate("window.testCopy") == old
+    # Open the copied path on the isolated server, never on the public origin.
+    guide = browser.new_page()
+    guide.goto(url + urlsplit(old).path)
+    assert guide.url == url + "/docs"
+    guide.get_by_role("heading", name="接入指南").wait_for(timeout=5000)
+    assert "$BASE_URL/models" in guide.locator("article").inner_text()
+    guide.close()
     button("重置地址")
     button("确认重置")
     page.get_by_text("下次可重置时间", exact=False).wait_for()
     assert old != page.locator(".copybox code").inner_text()
     page.set_viewport_size({"width": 1280, "height": 900})
-    page.goto(url + "/admin", wait_until="networkidle")
+    page.goto(url + "/admin")
+    page.locator('input[name="username"]').fill("admin")
+    page.locator('input[name="password"]').fill("password-test")
+    # A proxy or browser may discard the session cookie after a successful POST.
+    assert page.get_by_role("alert").count() == 0
+    page.route("**/api/admin/login", lambda route: route.fulfill(status=204), times=1)
+    button("登录")
+    page.get_by_role("alert").filter(has_text="未能保持登录状态").wait_for()
     page.locator('input[name="username"]').fill("admin")
     page.locator('input[name="password"]').fill("password-test")
     button("登录")
+    page.get_by_role("tab", name="系统设置").click()
+    page.get_by_role("button", name="添加等级").wait_for()
+    dashboard = page.context.new_page()
+    dashboard.set_default_timeout(5000)
+    dashboard.goto(url + "/dashboard")
+    dashboard.get_by_role("heading", name="VIP 1").wait_for()
+    home = page.context.new_page()
+    home.set_default_timeout(5000)
+    home.on("pageerror", lambda exc: errors.append(str(exc)))
+    home.set_viewport_size({"width": 1440, "height": 960})
+    home.goto(url)
+    home.get_by_label("API 密钥").fill("keep-input")
+    # Generate a tiny original test logo without contacting any image host.
+    logo = page.evaluate("""() => {
+        const c = document.createElement('canvas')
+        c.width = c.height = 320
+        const p = c.getContext('2d')
+        p.fillStyle = '#047065'
+        p.beginPath(); p.roundRect(0,0,320,320,84); p.fill()
+        p.strokeStyle = '#fff'; p.lineWidth = 38; p.lineCap = p.lineJoin = 'round'
+        p.beginPath(); p.moveTo(72,217); p.lineTo(113,100)
+        p.lineTo(204,219); p.lineTo(249,98); p.stroke()
+        return c.toDataURL().split(',')[1]
+    }""")
+    page.get_by_label("站点名称").fill("Neko API")
+    page.get_by_label("站点公告").fill("香港加速线路已开放，原有专属地址可继续使用。")
+    button("使用 #047065")
+    page.locator('input[type="file"]').set_input_files({
+        "name": "logo.png", "mimeType": "image/png", "buffer": base64.b64decode(logo)
+    })
+    page.locator(".brand-preview img").wait_for()
+    assert home.locator("nav .logo").inner_text() == "UriExpress"
+    button("添加等级")
+    first = page.get_by_role("group", name="VIP 1")
+    second = page.get_by_role("group", name="VIP 2")
+    second.get_by_label("最低累计消费").fill("100")
+    second.get_by_label("每分钟请求上限").fill("240")
+    second.get_by_label("每日请求上限").fill("10000")
+    button("保存并应用")
+    page.get_by_text("逐级递增", exact=False).wait_for()
+    first.get_by_label("最低累计消费").fill("80")
+    button("保存并应用")
+    page.get_by_text("设置已保存", exact=False).wait_for()
+    dashboard.get_by_role("heading", name="VIP 2").wait_for()
+    assert dashboard.locator(".allowance").inner_text().find("10,000") >= 0
+    home.locator("nav .logo").filter(has_text="Neko API").wait_for()
+    home.locator("nav .logo img").evaluate("el => el.decode()")
+    assert home.locator("nav .logo img").evaluate("el => el.naturalWidth") == 192
+    assert home.title().startswith("Neko API")
+    assert home.get_by_label("API 密钥").input_value() == "keep-input"
+    home.get_by_label("API 密钥").fill("")
+    home.locator("input").first.blur()
+    assert home.locator(".primary").evaluate("el => getComputedStyle(el).backgroundColor") == "rgb(4, 112, 101)"
+    home.get_by_text("香港加速线路已开放", exact=False).wait_for()
+    if folder:
+        home.evaluate("document.fonts.ready")
+        home.evaluate("Promise.all(document.getAnimations().filter(a => a.animationName === 'welcome').map(a => a.finished))")
+        home.screenshot(path=Path(folder) / "brand-home.png", full_page=True)
+        home.get_by_role("button", name="切换主题").click()
+        home.set_viewport_size({"width": 390, "height": 844})
+        home.screenshot(path=Path(folder) / "brand-mobile-dark.png", full_page=True)
+        dashboard.evaluate("document.fonts.ready")
+        dashboard.screenshot(path=Path(folder) / "member.png", full_page=True)
+        page.evaluate("window.scrollTo(0, 0)")
+        page.screenshot(path=Path(folder) / "settings.png", full_page=True)
+    home.get_by_role("button", name="关闭公告").click()
+    assert not home.locator(".announcement").count()
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    button("恢复文件配置")
+    button("确认恢复")
+    dashboard.get_by_role("heading", name="VIP 1").wait_for()
+    home.locator("nav .logo").filter(has_text="UriExpress").wait_for()
+    assert not home.locator("nav .logo img").count()
+    home.close()
+    dashboard.close()
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.get_by_role("tab", name="账户管理").click()
     page.get_by_role("row").filter(has_text="41").get_by_text("管理").first.click()
     button("停用")
     button("确认停用")
     page.get_by_text("已停用", exact=True).wait_for()
-    page.goto(url + "/dashboard", wait_until="networkidle")
+    page.goto(url + "/dashboard")
     page.get_by_text("该账户的加速服务已停用", exact=False).wait_for()
     assert not errors, errors
     browser.close()

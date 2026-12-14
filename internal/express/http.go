@@ -13,8 +13,7 @@ import (
 func (s *Service) Handler(assets fs.FS) (http.Handler, error) {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
-	r.RemoteIPHeaders = []string{"X-Real-IP"}
-	if err := r.SetTrustedProxies(s.cfg.Proxies); err != nil {
+	if err := r.SetTrustedProxies(nil); err != nil {
 		return nil, err
 	}
 	r.Use(gin.CustomRecoveryWithWriter(nil, func(c *gin.Context, _ any) { fail(c, 500, "服务异常") }))
@@ -22,14 +21,23 @@ func (s *Service) Handler(assets fs.FS) (http.Handler, error) {
 		c.Header("X-Content-Type-Options", "nosniff")
 		c.Header("X-Frame-Options", "DENY")
 		c.Header("Referrer-Policy", "no-referrer")
-		c.Header("Cache-Control", "no-store")
+		if strings.HasPrefix(c.Request.URL.Path, "/assets/") {
+			// Vite includes a content hash in JS, CSS and font filenames.
+			c.Header("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			c.Header("Cache-Control", "no-store")
+		}
 		c.Header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")
 		if c.Request.Method == "POST" {
 			if c.GetHeader("X-UriExpress") != "1" || c.ContentType() != "application/json" {
 				fail(c, 403, "请求来源无效")
 				return
 			}
-			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+			limit := int64(4096)
+			if c.Request.URL.Path == "/api/admin/settings" {
+				limit = 160 << 10
+			}
+			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 		}
 		c.Next()
 	})
@@ -42,12 +50,12 @@ func (s *Service) Handler(assets fs.FS) (http.Handler, error) {
 		c.Status(204)
 	})
 	r.GET("/internal/auth", s.authorize)
-	r.GET("/api/config", func(c *gin.Context) {
-		c.JSON(200, gin.H{
-			"minimum": s.cfg.Minimum, "unit": s.cfg.QuotaPerUnit, "public_url": s.cfg.PublicURL,
-			"cooldown_hours": s.cfg.ResetCooldown.Hours(), "session_minutes": int(s.cfg.SessionTTL.Minutes()),
-		})
-	})
+	for _, path := range []string{"/:route/v1", "/:route/v1/"} {
+		r.Match([]string{http.MethodGet, http.MethodHead}, path, baseURLInfo)
+	}
+	r.GET("/api/config", func(c *gin.Context) { c.JSON(200, s.active.Load().public()) })
+	r.GET("/api/config/stream", s.configStream)
+	r.GET("/api/branding/:file", s.brandLogo)
 	r.POST("/api/user/login", s.login("user"))
 	r.POST("/api/admin/login", s.login("admin"))
 	u := r.Group("/api/user", s.protected("user"))
@@ -57,6 +65,8 @@ func (s *Service) Handler(assets fs.FS) (http.Handler, error) {
 	a := r.Group("/api/admin", s.protected("admin"))
 	a.POST("/logout", s.logout("admin"))
 	a.GET("/overview", s.overview)
+	a.GET("/settings", s.adminSettings)
+	a.POST("/settings", s.saveSettings)
 	a.GET("/accounts", s.accounts)
 	a.POST("/accounts/:uid", s.update)
 	a.GET("/events", s.history)
@@ -77,6 +87,7 @@ func mustSub(f fs.FS, dir string) fs.FS {
 }
 
 func (s *Service) me(c *gin.Context) {
+	cfg := s.active.Load()
 	v := c.MustGet("session").(session)
 	ctx := c.Request.Context()
 	var a Account
@@ -85,6 +96,9 @@ func (s *Service) me(c *gin.Context) {
 		a, err = s.change(ctx, Identity{UID: v.UID}, "reset", nil)
 	} else {
 		err = s.db.WithContext(ctx).First(&a, "uid = ?", v.UID).Error
+		if err == nil && a.Route == nil && a.eligible(cfg.Config) {
+			a, err = s.change(ctx, Identity{UID: v.UID}, "issue", nil)
+		}
 	}
 	if err != nil {
 		problem(c, err)
@@ -99,7 +113,7 @@ func (s *Service) me(c *gin.Context) {
 		problem(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"profile": s.profile(a, v.CanRead), "stats": stats})
+	c.JSON(200, gin.H{"profile": cfg.profile(a, v.CanRead), "stats": stats})
 }
 
 type Stats struct {
@@ -134,9 +148,10 @@ func (s *Service) overview(c *gin.Context) {
 		problem(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"total": total, "blocked": blocked, "stats": stats, "rpm": s.cfg.RPM,
-		"newapi_url": s.cfg.NewAPIURL, "accelerated_url": s.cfg.AcceleratedURL,
-		"retention": s.cfg.Retention, "cache_seconds": s.cfg.IdentityTTL.Seconds()})
+	cfg := s.active.Load()
+	c.JSON(200, gin.H{"total": total, "blocked": blocked, "stats": stats, "rpm": cfg.RPM,
+		"newapi_url": cfg.NewAPIURL, "accelerated_url": cfg.AcceleratedURL,
+		"retention": cfg.Retention, "cache_seconds": cfg.IdentityTTL.Seconds()})
 }
 
 func page(c *gin.Context) int {
@@ -155,8 +170,9 @@ func (s *Service) accounts(c *gin.Context) {
 		return
 	}
 	profiles := make([]Profile, 0, len(list))
+	cfg := s.active.Load()
 	for _, acct := range list {
-		profiles = append(profiles, s.profile(acct, true))
+		profiles = append(profiles, cfg.profile(acct, true))
 	}
 	c.JSON(200, gin.H{"total": total, "items": profiles})
 }
@@ -181,7 +197,7 @@ func (s *Service) update(c *gin.Context) {
 		problem(c, err)
 		return
 	}
-	c.JSON(200, s.profile(a, true))
+	c.JSON(200, s.active.Load().profile(a, true))
 }
 func (s *Service) history(c *gin.Context) {
 	var list []Event

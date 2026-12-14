@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Alert,
   Button,
@@ -14,12 +14,16 @@ import {
 } from '@mui/material'
 import { DataGrid, type GridColDef } from '@mui/x-data-grid'
 import { zhCN } from '@mui/x-data-grid/locales'
-import { api, date, Failure, money, type Config, type Profile, type Overview } from './api'
+import { api, date, Failure, limit, money, type Config, type Profile, type Overview } from './api'
+import SettingsPanel from './SettingsPanel'
 import Metrics from './Stats'
 import { logout } from './User'
 
 const actions: Record<string, string> = {
   bind: '验证账户',
+  issue: '开通地址',
+  settings_save: '更新系统设置',
+  settings_restore: '恢复文件配置',
   block: '停用',
   unblock: '恢复',
   grant: '手动授权',
@@ -47,16 +51,17 @@ type LogRow = {
 }
 type Row = Partial<Profile & LogRow> & { uid: number }
 
-function Login({ done }: { done: () => void }) {
-  const [error, setError] = useState('')
+function Login({ done, message }: { done: () => void; message: string }) {
+  const [error, setError] = useState(message)
   const [busy, setBusy] = useState(false)
   return (
     <Paper className="card admin-login" elevation={0}>
       <h2>管理员登录</h2>
-      <p>使用管理员账户登录 UriExpress 管理后台。</p>
+      <p>请使用管理员账户登录。</p>
       <form
         onSubmit={async (e) => {
           e.preventDefault()
+          setError('')
           setBusy(true)
           try {
             await api('admin/login', Object.fromEntries(new FormData(e.currentTarget)))
@@ -81,6 +86,7 @@ function Login({ done }: { done: () => void }) {
 
 export default function Admin({ cfg }: { cfg: Config }) {
   const [overview, setOverview] = useState<Overview | null>()
+  const confirmingLogin = useRef(false)
   const [error, setError] = useState('')
   const [rows, setRows] = useState<{ items: Row[]; total: number }>({ items: [], total: 0 })
   const [page, setPage] = useState(0)
@@ -95,7 +101,13 @@ export default function Admin({ cfg }: { cfg: Config }) {
   const refresh = () => setVersion((v) => v + 1)
   const fail = (e: Error) => {
     if (e instanceof Failure && e.status === 401) {
+      if (confirmingLogin.current) {
+        setError('账号验证通过，但未能保持登录状态。请确认浏览器允许此网站使用 Cookie 后重试。')
+      } else if (overview) {
+        setError('登录已过期，请重新登录。')
+      }
       setSelected(undefined)
+      setRows({ items: [], total: 0 })
       setOverview(null)
     } else setError(e.message)
   }
@@ -116,18 +128,23 @@ export default function Admin({ cfg }: { cfg: Config }) {
       } catch (e) {
         if (live) fail(e as Error)
       } finally {
-        if (live) setBusy(false)
+        if (live) {
+          confirmingLogin.current = false
+          setBusy(false)
+        }
       }
     }, 150)
     return () => {
       live = false
       clearTimeout(timer)
     }
-  }, [version, tab, uid, page])
+  }, [version, tab, uid, page, cfg.revision])
   if (overview === null)
     return (
       <Login
+        message={error}
         done={() => {
+          confirmingLogin.current = true
           setOverview(undefined)
           refresh()
         }}
@@ -163,10 +180,27 @@ export default function Admin({ cfg }: { cfg: Config }) {
               a.blocked ? '已停用' : a.granted ? '手动授权' : a.eligible ? '已开通' : '未达标',
           },
           {
+            field: 'membership',
+            headerName: '会员等级',
+            width: 105,
+            renderCell: ({ row }: { row: Row }) =>
+              row.membership ? <span className="vip">VIP {row.membership.level}</span> : '—',
+          },
+          {
             field: 'rpm',
             headerName: '每分钟限额',
             width: 130,
-            valueFormatter: (n: number | null) => (n == null ? '系统默认' : n || '无限制'),
+            valueGetter: (_: unknown, row: Row) =>
+              row.membership ? limit(row.membership.rpm) + (row.rpm != null ? ' · 自定义' : '') : '—',
+          },
+          {
+            field: 'daily',
+            headerName: '今日已用 / 上限',
+            width: 165,
+            valueGetter: (_: unknown, row: Row) =>
+              row.membership
+                ? `${row.membership.daily_used.toLocaleString()} / ${limit(row.membership.daily_limit)}`
+                : '—',
           },
           { field: 'updated_at', headerName: '最近更新', minWidth: 190, flex: 1, valueFormatter: date },
           {
@@ -216,7 +250,7 @@ export default function Admin({ cfg }: { cfg: Config }) {
       <div className="row">
         <h2>管理后台</h2>
         <div>
-          <Button onClick={refresh}>刷新</Button>
+          {tab !== 3 && <Button onClick={refresh}>刷新</Button>}
           <Button color="inherit" onClick={() => logout('admin').catch(fail)}>
             退出登录
           </Button>
@@ -233,26 +267,12 @@ export default function Admin({ cfg }: { cfg: Config }) {
         }}
         variant="scrollable"
       >
-        {['账户管理', '鉴权记录', '操作记录', '系统信息'].map((name) => (
+        {['账户管理', '鉴权记录', '操作记录', '系统设置'].map((name) => (
           <Tab label={name} key={name} />
         ))}
       </Tabs>
       {tab === 3 ? (
-        <Paper className="card" elevation={0}>
-          <h3>生效配置</h3>
-          <p>加速域名：{cfg.public_url}</p>
-          <p>New API：{overview.newapi_url}</p>
-          <p>转发地址：{overview.accelerated_url}</p>
-          <p>
-            开通门槛：{money(cfg.minimum)} · 每美元 {cfg.unit} 额度
-          </p>
-          <p>
-            默认每分钟限额：{overview.rpm || '无限制'} · 归属缓存 {overview.cache_seconds} 秒
-          </p>
-          <p>
-            会话时长：{cfg.session_minutes} 分钟 · 日志保留 {overview.retention} 天
-          </p>
-        </Paper>
+        <SettingsPanel revision={cfg.revision} onExpired={fail} />
       ) : (
         <>
           <div className="row">
@@ -306,7 +326,7 @@ export default function Admin({ cfg }: { cfg: Config }) {
                       <TextField
                         value={rpm}
                         label="每分钟最大请求数"
-                        helperText="留空则使用系统默认值。设为 0 则不限制请求数。"
+                        helperText="留空跟随会员等级，0 表示每分钟不限。每日上限仍按等级执行。"
                         onChange={(e) => setRPM(e.target.value.replace(/\D/g, ''))}
                       />
                     )}

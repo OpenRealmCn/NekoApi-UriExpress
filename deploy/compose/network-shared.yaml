@@ -1,0 +1,10 @@
+services:
+  app:
+    networks: [default, newapi]
+  gateway:
+    networks: [default, newapi]
+
+networks:
+  newapi:
+    external: true
+    name: ${NEWAPI_NETWORK:?Set NEWAPI_NETWORK to the existing New API network}

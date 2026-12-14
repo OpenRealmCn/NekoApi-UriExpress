@@ -1,0 +1,3 @@
+# Default deployment: keep all services on the private Compose bridge.
+networks:
+  default: {}

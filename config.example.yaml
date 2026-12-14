@@ -1,4 +1,13 @@
-# 修改配置后重新启动 app。这里是域名（不含 /v1），两者不能相同。
+# 文件提供默认值。管理后台保存的业务配置优先，恢复文件默认值后重新使用本文件。
+branding:
+  name: UriExpress
+  logo: ""           # 可在后台上传，留空使用默认标志
+  announcement: ""   # 最多 240 字，留空隐藏
+  color: "#175cd3"
+# 可选：在同一台主机的可信 Docker 网络上直连 New API，示例 http://new-api:3000。
+# 仅部署文件可以指定这个 HTTP 源；使用 HTTPS 回源时留空。
+internal_http_origin: ""
+# 这里是域名（不含 /v1），两者不能相同。
 public_url: https://fast.example.com
 newapi_url: https://api.example.com
 # 现有的加速 Base URL，必须以 /v1 结尾。它与 newapi_url 应属于同一套 New API。
@@ -9,7 +18,9 @@ reset_cooldown: 24h
 session_ttl: 30m
 identity_ttl: 60s
 newapi_timeout: 8s
-requests_per_minute: 120  # 每个账户所有 Key 合计；0 关闭
+requests_per_minute: 120  # 与 minimum_usage、daily_request_limit 一起定义 VIP 1
+daily_request_limit: 0    # 同一账户所有 Key 共享，北京时间零点重置；各项上限分别设为 0 表示该项不限
+vip_tiers: []             # 从 VIP 2 开始，按 minimum_usage 升序，在管理后台添加
 log_retention_days: 30
 secure_cookies: true
 # Compose 内的 Nginx 覆盖 X-Real-IP。独立运行时请收窄到实际代理 IP。
