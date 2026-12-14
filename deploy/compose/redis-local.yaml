@@ -1,0 +1,18 @@
+services:
+  app:
+    environment:
+      REDIS_ADDR: ${REDIS_ADDR:-redis:6379}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+    depends_on:
+      redis: {condition: service_healthy}
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?}
+    command: ["sh","-c",'exec redis-server --requirepass "$$REDISCLI_AUTH" --save ""']
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12

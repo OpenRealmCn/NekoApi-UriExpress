@@ -23,11 +23,26 @@ jobs:
         run: |
           sh deploy/init.sh
           docker compose config --quiet
+          python3 deploy/check-compose.py
           docker compose build app
       - name: Check MySQL, Redis, gateway and application
         run: |
           docker compose up -d --no-build --wait --wait-timeout 180
           docker compose exec -T gateway nginx -t
+          python3 deploy/smoke.py
+      - name: Connect to existing MySQL and Redis without pulling images
+        env:
+          # Reuse the running databases as external endpoints on the test network.
+          COMPOSE_IGNORE_ORPHANS: "true"
+          MYSQL_MODE: remote
+          MYSQL_ADDR: mysql:3306
+          MYSQL_ROOT_PASSWORD: ""
+          REDIS_MODE: remote
+          REDIS_ADDR: redis:6379
+          REDIS_USERNAME: default
+          REDIS_DB: "1"
+        run: |
+          docker compose up -d --no-build --pull never --force-recreate --wait --wait-timeout 180
           python3 deploy/smoke.py
       - uses: actions/setup-go@v5
         with:

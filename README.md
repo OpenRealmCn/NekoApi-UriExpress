@@ -4,13 +4,13 @@
 
 ## 首次部署
 
-准备一台有 Docker Compose v2、OpenSSL 和 HTTPS 入口的 Linux 服务器。在项目目录运行：
+准备一台有 Docker Compose（支持 `include` 多文件合并，已用 v2.40.3 验证）、OpenSSL 和 HTTPS 入口的 Linux 服务器。在项目目录运行：
 
 ```sh
 sh deploy/init.sh
 ```
 
-该命令从示例创建 `config.yaml` 和 `.env`，生成独立的数据库密码、网关密钥、HMAC 密钥和初始管理员密码。已有文件不会被覆盖。修改 `config.yaml`：
+该命令从示例创建 `config.yaml` 和 `.env`，生成独立的数据库密码、网关密钥、HMAC 密钥和初始管理员密码。已有文件不会被覆盖。默认由 Compose 启动 MySQL 和 Redis。**如已有数据库或缓存，请在首次启动前按[连接已有实例](#连接已有实例)修改 `.env`。** 业务设置填在 `config.yaml`：
 
 | 设置 | 示例 | 用途 |
 | --- | --- | --- |
@@ -29,6 +29,43 @@ curl -fsS http://127.0.0.1:8080/healthz
 ```
 
 首次启动会创建数据表和管理员。访问 `/admin`，使用 `.env` 中的 `INITIAL_ADMIN_USERNAME` 与 `INITIAL_ADMIN_PASSWORD` 登录。初始化后修改这两个变量不会重置管理员。`config.yaml` 必须允许容器 UID 65532 读取；`.env` 应仅对部署账户可读。修改配置后执行 `docker compose up -d --force-recreate --no-deps app gateway`。
+
+## 连接已有实例
+
+在 `.env` 中分别设置 `MYSQL_MODE` 和 `REDIS_MODE`。`local` 由 Compose 部署，`remote` 只连接已有实例。首次启动、自动更新和回滚都使用这两个设置，远端模式不会拉取对应的数据库镜像或创建对应的容器。
+
+| `MYSQL_MODE` | `REDIS_MODE` | Compose 启动的服务 |
+| --- | --- | --- |
+| `local` | `local` | app、gateway、mysql、redis |
+| `remote` | `local` | app、gateway、redis |
+| `local` | `remote` | app、gateway、mysql |
+| `remote` | `remote` | app、gateway |
+
+例如，两者都使用远端时，替换 `.env` 中的以下设置，保留其余应用密钥和管理员配置。只使用一个远端实例时，仅修改对应的那一组。
+
+```dotenv
+MYSQL_MODE=remote
+MYSQL_ADDR=db.example.com:3306
+MYSQL_DATABASE=uriexpress
+MYSQL_USER=uriexpress
+MYSQL_PASSWORD='替换为数据库密码'
+MYSQL_TLS=true
+
+REDIS_MODE=remote
+REDIS_ADDR=cache.example.com:6380
+REDIS_USERNAME=
+REDIS_PASSWORD='替换为缓存密码'
+REDIS_DB=0
+REDIS_TLS=true
+```
+
+- 地址填容器可访问的 `主机名:端口`，不带协议。`127.0.0.1` 指向应用容器自身。示例使用 TLS，按各实例的连接要求分别设置；启用时校验服务端证书和主机名。
+- MySQL 请先创建 UriExpress 专用数据库，授予业务账号读写、建表、修改表结构和管理索引的权限。`MYSQL_ROOT_PASSWORD` 只用于本地容器，远端模式可删除。
+- Redis 使用默认用户时，`REDIS_USERNAME` 留空；无需认证时，`REDIS_PASSWORD` 也留空。`REDIS_DB` 默认为 `0`。限流需要执行 Lua 脚本的权限。
+
+启动前可运行 `docker compose config --services` 和 `docker compose config --images` 检查服务及镜像清单。两项都为 `remote` 时只应看到 `app`、`gateway` 和它们共用的应用镜像。
+
+**已有部署切换到远端**：旧 `.env` 未设置模式时仍按本地部署处理。先同步新版 `compose.yaml` 和 `deploy/compose/`。若已开启自动更新，先暂停计时器并等待当前更新结束。使用原配置执行 `docker compose stop gateway app`，备份并迁移需要保留的 MySQL 数据，再执行 `docker compose down` 停止旧容器，保留数据卷（不要加 `-v`）。然后修改 `.env`，按原部署方式重新启动并恢复计时器。切换地址不会自动迁移数据；使用新 Redis 实例后用户需重新登录。
 
 ## HTTPS 入口
 

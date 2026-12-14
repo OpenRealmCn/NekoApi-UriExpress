@@ -1,0 +1,5 @@
+services:
+  app:
+    environment:
+      MYSQL_ADDR: ${MYSQL_ADDR:?Set MYSQL_ADDR to the remote MySQL host:port}
+      MYSQL_TLS: ${MYSQL_TLS:-false}

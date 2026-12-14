@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"embed"
 	"flag"
 	"io/fs"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -31,6 +33,40 @@ func required(key string) string {
 	return v
 }
 
+func enabled(key string) bool {
+	v := os.Getenv(key)
+	if v == "" {
+		return false
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		log.Fatalf("%s must be true or false", key)
+	}
+	return b
+}
+
+func redisOptions() *redis.Options {
+	opts := &redis.Options{
+		Addr:        required("REDIS_ADDR"),
+		Username:    os.Getenv("REDIS_USERNAME"),
+		Password:    os.Getenv("REDIS_PASSWORD"),
+		DialTimeout: 2 * time.Second,
+		ReadTimeout: time.Second,
+		MaxRetries:  -1,
+	}
+	if v := os.Getenv("REDIS_DB"); v != "" {
+		index, err := strconv.Atoi(v)
+		if err != nil || index < 0 {
+			log.Fatal("REDIS_DB must be a non-negative integer")
+		}
+		opts.DB = index
+	}
+	if enabled("REDIS_TLS") {
+		opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	return opts
+}
+
 func main() {
 	file := flag.String("config", "config.yaml", "YAML configuration")
 	gateway := flag.Bool("nginx", false, "render the gateway configuration")
@@ -51,6 +87,9 @@ func main() {
 	dsn.User = required("MYSQL_USER")
 	dsn.Passwd = required("MYSQL_PASSWORD")
 	dsn.DBName = required("MYSQL_DATABASE")
+	if enabled("MYSQL_TLS") {
+		dsn.TLSConfig = "true"
+	}
 	dsn.ParseTime = true
 	dsn.Timeout = 4 * time.Second
 	dsn.ReadTimeout = 8 * time.Second
@@ -67,7 +106,7 @@ func main() {
 	conn.SetMaxIdleConns(10)
 	conn.SetMaxOpenConns(40)
 	conn.SetConnMaxLifetime(5 * time.Minute)
-	cache := redis.NewClient(&redis.Options{Addr: required("REDIS_ADDR"), Password: required("REDIS_PASSWORD"), DialTimeout: 2 * time.Second, ReadTimeout: time.Second, MaxRetries: -1})
+	cache := redis.NewClient(redisOptions())
 	defer cache.Close()
 	if err = cache.Ping(context.Background()).Err(); err != nil {
 		log.Fatal(err)

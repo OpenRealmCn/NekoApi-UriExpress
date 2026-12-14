@@ -1,0 +1,42 @@
+services:
+  app:
+    image: ${URIEXPRESS_IMAGE:-uriexpress:local}
+    build: .
+    user: "65532:65532"
+    restart: unless-stopped
+    read_only: true
+    environment:
+      MYSQL_USER: ${MYSQL_USER:?}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?}
+      GATEWAY_SECRET: ${GATEWAY_SECRET:?}
+      HMAC_SECRET: ${HMAC_SECRET:?}
+      INITIAL_ADMIN_USERNAME: ${INITIAL_ADMIN_USERNAME:-}
+      INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:-}
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  gateway:
+    image: ${URIEXPRESS_IMAGE:-uriexpress:local}
+    restart: unless-stopped
+    pull_policy: never
+    entrypoint: ["sh", "/usr/local/bin/gateway.sh"]
+    environment:
+      GATEWAY_SECRET: ${GATEWAY_SECRET:?}
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+    tmpfs:
+      - /etc/nginx/conf.d
+    ports:
+      - "127.0.0.1:8080:8081"
+    depends_on:
+      app: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
