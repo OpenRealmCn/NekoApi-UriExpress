@@ -73,3 +73,29 @@ func TestContainerOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestRelayOnlyContainerOrigin(t *testing.T) {
+	c, err := LoadConfig("../../config.example.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The account lookup stays on HTTPS when only forwarding is switched.
+	draft := c.settings()
+	draft.AcceleratedURL = "http://nekoapi:3000/v1"
+	if _, err = draft.apply(c); err == nil || !strings.Contains(err.Error(), "加速上游") || !strings.Contains(err.Error(), "internal_http_origin") {
+		t.Fatalf("missing deployment setting should identify the field and fix: %v", err)
+	}
+	c.InternalOrigin = "http://new-api:3000"
+	if _, err = draft.apply(c); err == nil || !strings.Contains(err.Error(), c.InternalOrigin) {
+		t.Fatalf("mismatched service name should identify the permitted origin: %v", err)
+	}
+	c.InternalOrigin = "http://nekoapi:3000"
+	next, err := draft.apply(c)
+	if err != nil || next.NewAPIURL != c.NewAPIURL || next.AcceleratedURL != draft.AcceleratedURL {
+		t.Fatalf("relay-only connection should keep the HTTPS account endpoint: %v", err)
+	}
+	draft.PublicURL = c.InternalOrigin
+	if _, err = draft.apply(c); err == nil || !strings.Contains(err.Error(), "对外地址") {
+		t.Fatalf("internal origin cannot serve as the public URL: %v", err)
+	}
+}

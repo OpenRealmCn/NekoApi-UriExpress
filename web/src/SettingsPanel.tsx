@@ -21,6 +21,18 @@ const sites = [
   ['newapi_url', 'New API 站点', '用于验证账户和查询消费'],
   ['accelerated_url', '加速上游', '用于转发请求，末尾保留 /v1'],
 ] as const
+function directHint(key: (typeof sites)[number][0], value: string, allowed: string) {
+  if (key === 'public_url' || !value.startsWith('http://')) return ''
+  const suffix = key === 'accelerated_url' ? '/v1' : ''
+  const origin = suffix && value.endsWith(suffix) ? value.slice(0, -suffix.length) : value
+  if (
+    !/^http:\/\/[a-z0-9][a-z0-9_-]{0,62}:[1-9]\d{0,4}$/i.test(origin) ||
+    origin.startsWith('http://localhost:')
+  )
+    return ''
+  if (!allowed) return '尚未启用容器直连。请先在服务器上配置内网地址。'
+  return value === allowed + suffix ? '' : `当前允许的直连地址：${allowed}${suffix}`
+}
 const limits = [
   ['unit', '每美元对应额度', 1, 1e12],
   ['cooldown_seconds', '地址重置间隔（秒）', 0, 31536000],
@@ -96,6 +108,7 @@ export default function SettingsPanel({ revision, onExpired }: Props) {
     sites.some(([key]) => values[key] !== info.values[key]) ||
     values.secure_cookies !== info.values.secure_cookies ||
     values.trusted_proxies.join('\n') !== info.values.trusted_proxies.join('\n')
+  const directHints = sites.map(([key]) => directHint(key, draft[key], info.internal_http_origin))
   const edit = (fields: Partial<Settings>) => {
     setDraft({ ...draft, ...fields })
     setMessage('')
@@ -199,30 +212,44 @@ export default function SettingsPanel({ revision, onExpired }: Props) {
         <Paper className="card" elevation={0}>
           <h3>站点与线路</h3>
           <p>请确保查询和转发使用同一套 New API 账户。保存后，已有连接可继续使用，新请求切换到新地址。</p>
-          {info.internal_http_origin && (
+          {info.internal_http_origin ? (
             <div className="row origin-shortcut">
               <span>可用内网地址：{info.internal_http_origin}</span>
-              <Button
-                onClick={() =>
-                  edit({
-                    newapi_url: info.internal_http_origin,
-                    accelerated_url: info.internal_http_origin + '/v1',
-                  })
-                }
-              >
-                使用容器直连
-              </Button>
+              <div className="settings-actions">
+                <Button onClick={() => edit({ accelerated_url: info.internal_http_origin + '/v1' })}>
+                  仅转发走内网
+                </Button>
+                <Button
+                  onClick={() =>
+                    edit({
+                      newapi_url: info.internal_http_origin,
+                      accelerated_url: info.internal_http_origin + '/v1',
+                    })
+                  }
+                >
+                  查询和转发都走内网
+                </Button>
+              </div>
             </div>
+          ) : (
+            directHints.some(Boolean) && (
+              <Alert severity="info" sx={{ mt: 2 }}>
+                在 config.yaml 顶层设置 internal_http_origin，格式为 http://容器名:端口，不含 /v1。 使用
+                Docker Compose 时，在 .env 中将 NEWAPI_NETWORK 设为与 New API 共用的网络名， 重建 app 和
+                gateway 后刷新本页。无需恢复文件配置。
+              </Alert>
+            )
           )}
           <div className="settings-grid">
-            {sites.map(([key, label, hint]) => (
+            {sites.map(([key, label, hint], index) => (
               <TextField
                 key={key}
                 label={label}
                 required
                 type="url"
                 value={draft[key]}
-                helperText={hint}
+                error={Boolean(directHints[index])}
+                helperText={directHints[index] || hint}
                 onChange={(e) => edit({ [key]: e.target.value.trim() })}
               />
             ))}

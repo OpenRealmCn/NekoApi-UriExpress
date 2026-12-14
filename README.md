@@ -69,7 +69,7 @@ curl -fsS "http://$(docker compose port gateway 8081)/healthz"
    docker compose exec -T gateway wget -T 5 -q -O /dev/null http://new-api:3000/api/status
    ```
 
-4. 两条 `wget` 都成功后，在 **管理后台 → 系统设置 → 站点与线路** 点“使用容器直连”，核对以下设置，输入当前管理员密码并保存。对外地址保持现有值。首次安装也可以直接在 `config.yaml` 写入这三个字段。
+4. 两条 `wget` 都成功后，刷新 **管理后台 → 系统设置 → 站点与线路**，点“查询和转发都走内网”（v1.1.0 为“使用容器直连”），核对以下设置，输入当前管理员密码并保存。若保留 HTTPS 查询地址，选“仅转发走内网”或手动填写加速上游。对外地址保持现有值。首次安装也可以直接在 `config.yaml` 写入这三个字段。
 
    ```yaml
    public_url: https://fast.example.com
@@ -80,6 +80,28 @@ curl -fsS "http://$(docker compose port gateway 8081)/healthz"
 5. 使用现有账户重新登录，并在客户端用原来的专属地址刷新模型列表、测试流式请求。成功后再停用旧的 `/v1` 反代。若异常，先在后台把两个上游换回原 HTTPS 地址并保存，再移除内网设置。不要在数据库仍保存内网地址时先清空 `internal_http_origin`，否则启动校验会拒绝未授权的 HTTP 回源。
 
 `127.0.0.1` 指向发起连接的一方。宿主机上的 OpenResty 可以用 `http://127.0.0.1:49212`（示例 `GATEWAY_PORT=49212`）访问网关。桥接网络内的 OpenResty 若与网关同网，可改用网关唯一容器名及容器端口 `8081`。容器内的 `app` 和 `gateway` 则用 New API 的网络别名，不能用自己的回环地址。详情见 [Docker Compose 网络](https://docs.docker.com/compose/how-tos/networking/)。
+
+### 保存内网地址时提示需要 HTTPS
+
+保存时只校验地址，不探测容器。若后台没有“可用内网地址”，用 `docker compose exec -T app grep '^internal_http_origin:' /app/config.yaml` 确认实际挂载的配置。该设置不属于后台覆盖项，无需“恢复文件配置”。修改 `.env` 或挂载文件后请重建容器；仅执行自动更新脚本可能因为镜像未变而跳过重建。
+
+如果两边网络都有 `mysql`、`redis` 这样的同名服务，建议建立单独的桥接网络。例：已有 New API 容器名为 `nekoapi`，内部监听 `3000`：
+
+```sh
+docker network create uriexpress-nekoapi
+docker network connect uriexpress-nekoapi nekoapi
+```
+
+设置 `NEWAPI_NETWORK=uriexpress-nekoapi` 和 `internal_http_origin: http://nekoapi:3000`。在原部署目录用当前运行镜像重建，避免误用本地默认镜像。确认已同步新版 `compose.yaml` 和 `deploy/compose/network-shared.yaml`，且 `GATEWAY_PORT` 保留原值。
+
+```sh
+export URIEXPRESS_IMAGE="$(docker inspect -f '{{.Config.Image}}' "$(docker compose ps -q app)")"
+docker compose config --quiet
+docker compose up -d --no-build --pull never --no-deps --force-recreate --wait app gateway
+docker compose exec -T gateway wget -T 5 -S -O /dev/null http://nekoapi:3000/api/status
+```
+
+`docker network connect` 只对当前容器生效。要在 New API 容器**重建**后保持连接，请在 New API 自己的 Compose 文件中保留原有网络，再为该服务追加 `uriexpress-nekoapi`，并在顶层 `networks` 中将它声明为 `external: true`。
 
 ## 连接已有实例
 

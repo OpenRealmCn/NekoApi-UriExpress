@@ -111,6 +111,30 @@ with sync_playwright() as runner:
     button("登录")
     page.get_by_role("tab", name="系统设置").click()
     page.get_by_role("button", name="添加等级").wait_for()
+    relay = page.get_by_label("加速上游")
+    lookup = page.get_by_label("New API 站点")
+    original_lookup = lookup.input_value()
+    relay.fill("http://new-api:3000/v1")
+    page.get_by_text("在 config.yaml 顶层设置", exact=False).wait_for()
+    assert relay.get_attribute("aria-invalid") == "true"
+    assert lookup.input_value() == original_lookup
+    # Model a server restart with a newly approved Docker service.
+    def enable_direct(route):
+        response = route.fetch()
+        settings = response.json()
+        settings["internal_http_origin"] = "http://nekoapi:3000"
+        route.fulfill(response=response, json=settings)
+
+    page.route("**/api/admin/settings", enable_direct, times=1)
+    button("撤销修改")
+    button("仅转发走内网")
+    assert relay.input_value() == "http://nekoapi:3000/v1"
+    assert lookup.input_value() == original_lookup
+    button("查询和转发都走内网")
+    assert lookup.input_value() == "http://nekoapi:3000"
+    button("撤销修改")
+    page.get_by_role("button", name="添加等级").wait_for()
+    assert lookup.input_value() == original_lookup
     dashboard = page.context.new_page()
     dashboard.set_default_timeout(5000)
     dashboard.goto(url + "/dashboard")

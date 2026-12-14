@@ -75,20 +75,37 @@ func (c Config) validate() error {
 	if !strings.HasSuffix(c.AcceleratedURL, "/v1") {
 		return errors.New("加速上游地址必须以 /v1 结尾。")
 	}
-	for i, raw := range []string{c.PublicURL, c.NewAPIURL, strings.TrimSuffix(c.AcceleratedURL, "/v1")} {
-		if i != 0 && c.InternalOrigin != "" && raw == c.InternalOrigin {
+	for _, site := range []struct {
+		label, raw string
+		upstream   bool
+	}{
+		{"对外地址", c.PublicURL, false},
+		{"New API 站点", c.NewAPIURL, true},
+		{"加速上游", strings.TrimSuffix(c.AcceleratedURL, "/v1"), true},
+	} {
+		raw := site.raw
+		if site.upstream && c.InternalOrigin != "" && raw == c.InternalOrigin {
 			continue
 		}
 		u, e := url.Parse(raw)
-		if e != nil || !originHost.MatchString(u.Host) || raw != u.Scheme+"://"+u.Host ||
-			(u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1"))) {
-			return errors.New("请填写 HTTPS 站点地址，不含路径、登录信息或参数。内网 HTTP 需与部署文件中指定的容器地址一致。")
+		if e != nil || raw != u.Scheme+"://"+u.Host || (!originHost.MatchString(u.Host) && !dockerOrigin.MatchString(raw)) {
+			return fmt.Errorf("%s：请检查主机名和端口，移除多余的路径、登录信息或参数。", site.label)
 		}
 		if port := u.Port(); port != "" {
 			if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
-				return errors.New("端口必须在 1 到 65535 之间。")
+				return fmt.Errorf("%s：端口必须在 1 到 65535 之间。", site.label)
 			}
 		}
+		if u.Scheme == "https" || (u.Scheme == "http" && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1")) {
+			continue
+		}
+		if !site.upstream || u.Scheme != "http" || !dockerOrigin.MatchString(raw) {
+			return fmt.Errorf("%s：请使用 HTTPS 地址。", site.label)
+		}
+		if c.InternalOrigin == "" {
+			return fmt.Errorf("%s：尚未启用容器直连。请在 config.yaml 顶层设置 internal_http_origin（不含 /v1），确认容器共享网络后重建 app 和 gateway。", site.label)
+		}
+		return fmt.Errorf("%s：仅允许直连 %s，请核对容器名和端口。", site.label, c.InternalOrigin)
 	}
 	if strings.EqualFold(c.PublicURL, c.NewAPIURL) || strings.EqualFold(c.PublicURL, strings.TrimSuffix(c.AcceleratedURL, "/v1")) {
 		return errors.New("对外地址不能与 New API 或加速上游相同。")
