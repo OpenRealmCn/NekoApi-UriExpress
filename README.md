@@ -283,6 +283,12 @@ Redis 保存短期会话、以 HMAC 索引的归属缓存和验证限流计数�
 
 在 GitHub 为 `v*` 设置受保护的标签规则，限制发布权限。只有推送受保护的 `vX.Y.Z` 标签才会发布。工作流在 Linux 上构建和测试，将通过测试的镜像推送至 `ghcr.io/<所有者>/<仓库名>:vX.Y.Z`（小写，linux/amd64），用 GitHub Actions 身份对摘要签名，再更新 `latest`。基础镜像和 Actions 已固定到摘要或提交，升级时需一并复核更新。
 
+**推送 `main` 或手动运行工作流只做测试。** 如果 Actions 显示绿色但 `publish` 是 `Skipped`，服务器仍会拉到上一次发布的镜像。发布步骤：
+
+1. 在仓库 **Settings → Rules → Rulesets → New tag ruleset** 新建规则，目标为 `v*`，设为 `Active`。将发布人员加入可绕过规则的名单，限制其他人创建、更新和删除版本标签。
+2. 在开发机确认当前提交已通过测试，再把该提交推为未使用的版本标签，例如 `git push origin HEAD:refs/tags/v1.2.0`。推送标签会触发发布，已启用自动更新的服务器随后会拉取新镜像。
+3. 查看该**标签**的 Actions 运行，确认 `publish` 成功。首次更换更新脚本时，按[旧版升级](#旧版升级)同步服务器上的部署文件。已发布的旧镜像不会因为修改脚本而自动获得签名。
+
 在已配置 `.env` 与 `config.yaml` 的 Linux 服务器上安装 systemd、flock、Docker Compose v2 和 Cosign 3。使用 root 管理的可信目录（如 `/opt/uriexpress`），确保目录及其父目录、部署脚本、Compose 文件和配置归 root 所有，不使用符号链接，组和其他用户不可写。私有镜像请预先以 root 身份登录 GHCR。
 
 ```sh
@@ -293,6 +299,16 @@ journalctl -u uriexpress-update.service -n 50
 ```
 
 首次立即拉取，之后约每 5 分钟检查。支持 `:latest`、`:vX.Y.Z` 或固定 `@sha256:…`。更新脚本验证同仓库 `release.yml` 版本标签签名后，按不可变摘要启动；验签失败时不启动新镜像。若两个服务健康且都在使用目标镜像，则跳过部署。
+
+手动更新也要提供完整镜像名，将下面的 `owner/uriexpress` 换成实际仓库路径（全小写）：
+
+```sh
+sudo sh deploy/update.sh ghcr.io/owner/uriexpress:latest
+echo "更新退出码：$?"
+docker compose ps app gateway
+```
+
+看到“另一个更新任务正在运行”表示此次未检查镜像，可用 `journalctl -u uriexpress-update.service -n 30 --no-pager` 查看定时任务。“无需更新”表示两个容器都健康且与目标镜像一致。两者退出码均为 0。若验签失败，先核对版本标签的 `publish` 日志和目标摘要。
 
 更新可能短暂中断连接。只有更新前两个服务健康、使用同一镜像且旧摘要可重新验签时，失败后才尝试回滚镜像。首次从旧版标签或未签名版本升级，请预先准备人工恢复方案。脚本不回滚数据库或 `.env`，也不更新本机配置、Compose 或脚本。停用自动更新：`sudo systemctl disable --now uriexpress-update.timer`。
 

@@ -73,11 +73,22 @@ jobs:
           go vet ./...
           go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
           BROWSER_TEST=1 go test -count=1 -run TestBrowser ./internal/express
+      - name: Explain why no image will be published
+        if: github.event_name != 'push' || github.ref_type != 'tag'
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          ### 测试通过，未发布镜像
+          本次运行不会更新 GHCR 的 `latest`。请推送受保护的 `vX.Y.Z` 版本标签，
+          并确认对应运行中的 `publish` 任务成功后再更新服务器。
+          EOF
       - name: Export tested image
         if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
         run: |
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
-          [[ "$GITHUB_REF_PROTECTED" == true ]] || { echo 'Require a protected release tag'; exit 1; }
+          [[ "$GITHUB_REF_PROTECTED" == true ]] || {
+            echo '::error::版本标签未受保护。请在 Settings → Rules → Rulesets 启用匹配 v* 的标签规则，再推送新的版本标签。'
+            exit 1
+          }
           docker save -o "$RUNNER_TEMP/uriexpress.tar" uriexpress:local
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
