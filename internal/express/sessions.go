@@ -34,7 +34,8 @@ func problem(c *gin.Context, e error) {
 		fail(c, 401, e.Error())
 	case errors.Is(e, errBlocked), errors.Is(e, errDenied), errors.Is(e, errUnverified):
 		fail(c, 403, e.Error())
-	case errors.Is(e, errReset):
+	case errors.Is(e, errReset), errors.Is(e, errLinkLimit), errors.Is(e, errNameLimit),
+		errors.Is(e, errLinkGone), errors.Is(e, errNameTaken), errors.Is(e, errLastLink), errors.Is(e, errStale):
 		fail(c, 409, e.Error())
 	case errors.Is(e, errNewAPI):
 		fail(c, 503, e.Error())
@@ -152,7 +153,11 @@ func (s *Service) login(role string) gin.HandlerFunc {
 			fail(c, 429, "验证过于频繁，请在 1 分钟后重试。")
 			return
 		}
-		var in struct{ Key, Username, Password string }
+		var in struct {
+			Key, Username, Password string
+			Challenge               string `json:"challenge"`
+			Consent                 bool   `json:"consent"`
+		}
 		if c.ShouldBindJSON(&in) != nil {
 			fail(c, 400, "登录信息格式错误")
 			return
@@ -178,7 +183,22 @@ func (s *Service) login(role string) gin.HandlerFunc {
 			return
 		}
 		key := strings.TrimSpace(in.Key)
+		activate := c.FullPath() == "/api/user/activate"
+		if activate && (!in.Consent || len(in.Challenge) != 32) {
+			fail(c, 400, "请先阅读激活条款并确认本次调用。")
+			return
+		}
 		id, err := s.lookup(ctx, cfg, key, true, "")
+		if err == errUnverified && id.activationModel != "" {
+			if !activate {
+				s.offerActivation(c, cfg, key, id.activationModel)
+				return
+			}
+			id, err = s.confirmActivation(c, cfg, key, id.activationModel, in.Challenge)
+			if c.IsAborted() {
+				return
+			}
+		}
 		if err != nil {
 			problem(c, err)
 			return

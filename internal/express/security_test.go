@@ -86,7 +86,7 @@ func TestPolicyChangeDuringLookup(t *testing.T) {
 	if _, err := s.changeAs(ctx, Identity{UID: 60}, "revoke", nil, 1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.consume(ctx, a, m, now); !errors.Is(err, errDenied) {
+	if _, err := s.consume(ctx, a, m, now, s.cfg.rules()[0]); !errors.Is(err, errDenied) {
 		t.Fatal("stale grant should not be charged or authorized", err)
 	}
 	if err := s.db.First(&a, a.UID).Error; err != nil || a.DayCount != 0 || a.MinuteCount != 0 {

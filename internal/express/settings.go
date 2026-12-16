@@ -29,19 +29,20 @@ type SettingsRow struct {
 }
 
 type settings struct {
-	Branding       *Branding `json:"branding"`
-	PublicURL      string    `json:"public_url"`
-	NewAPIURL      string    `json:"newapi_url"`
-	AcceleratedURL string    `json:"accelerated_url"`
-	Unit           int64     `json:"unit"`
-	Cooldown       int64     `json:"cooldown_seconds"`
-	Session        int64     `json:"session_seconds"`
-	Identity       int64     `json:"cache_seconds"`
-	Timeout        int64     `json:"timeout_ms"`
-	Retention      int       `json:"retention"`
-	Tiers          []Tier    `json:"tiers"`
-	SecureCookies  *bool     `json:"secure_cookies"`
-	Proxies        []string  `json:"trusted_proxies"`
+	Branding       *Branding     `json:"branding"`
+	PublicURL      string        `json:"public_url"`
+	NewAPIURL      string        `json:"newapi_url"`
+	AcceleratedURL string        `json:"accelerated_url"`
+	Unit           int64         `json:"unit"`
+	Cooldown       int64         `json:"cooldown_seconds"`
+	Session        int64         `json:"session_seconds"`
+	Identity       int64         `json:"cache_seconds"`
+	Timeout        int64         `json:"timeout_ms"`
+	Retention      int           `json:"retention"`
+	Tiers          []Tier        `json:"tiers"`
+	Forwarding     []ForwardRule `json:"forwarding"`
+	SecureCookies  *bool         `json:"secure_cookies"`
+	Proxies        []string      `json:"trusted_proxies"`
 }
 
 func (c Config) settings() settings {
@@ -51,6 +52,7 @@ func (c Config) settings() settings {
 		Unit: c.QuotaPerUnit, Cooldown: int64(c.ResetCooldown / time.Second),
 		Session: int64(c.SessionTTL / time.Second), Identity: int64(c.IdentityTTL / time.Second),
 		Timeout: c.Timeout.Milliseconds(), Retention: c.Retention, Tiers: c.tiers(),
+		Forwarding:    c.rules(),
 		SecureCookies: &c.SecureCookies, Proxies: append([]string{}, c.Proxies...),
 	}
 }
@@ -87,6 +89,10 @@ func (v settings) apply(c Config) (Config, error) {
 	c.Timeout = time.Duration(v.Timeout) * time.Millisecond
 	base := v.Tiers[0]
 	c.Minimum, c.RPM, c.DailyLimit, c.HigherTiers = base.Minimum, base.RPM, base.Daily, v.Tiers[1:]
+	c.LinkLimit, c.CustomLimit = base.LinkLimit, base.CustomLimit
+	if v.Forwarding != nil {
+		c.Forwarding = v.Forwarding
+	}
 	if err := c.validate(); err != nil {
 		return c, err
 	}
@@ -185,7 +191,7 @@ func (cfg *liveConfig) public() gin.H {
 		"branding": cfg.brand,
 		"revision": cfg.revision, "minimum": cfg.Minimum, "unit": cfg.QuotaPerUnit,
 		"public_url": cfg.PublicURL, "cooldown_hours": cfg.ResetCooldown.Hours(),
-		"session_minutes": int(cfg.SessionTTL.Minutes()), "tiers": cfg.tiers(),
+		"session_minutes": int(cfg.SessionTTL.Minutes()), "tiers": cfg.tiers(), "forwarding": cfg.rules(),
 	}
 }
 
@@ -227,6 +233,9 @@ func (s *Service) saveSettings(c *gin.Context) {
 		if in.Values.Branding == nil {
 			in.Values.Branding = &prev.Branding
 		}
+		if in.Values.Forwarding == nil {
+			in.Values.Forwarding = prev.rules()
+		}
 		var err error
 		if next, err = in.Values.apply(next); err != nil {
 			fail(c, 400, err.Error())
@@ -242,7 +251,7 @@ func (s *Service) saveSettings(c *gin.Context) {
 	ctx := c.Request.Context()
 	uid := c.MustGet("session").(session).UID
 	if next.PublicURL != prev.PublicURL || next.NewAPIURL != prev.NewAPIURL || next.AcceleratedURL != prev.AcceleratedURL ||
-		next.SecureCookies != prev.SecureCookies || !slices.Equal(next.Proxies, prev.Proxies) {
+		next.SecureCookies != prev.SecureCookies || !slices.Equal(next.Proxies, prev.Proxies) || !slices.Equal(next.rules(), prev.rules()) {
 		limited, err := s.over(ctx, "settings:"+prev.clientIP(c), 5)
 		if err != nil {
 			problem(c, err)

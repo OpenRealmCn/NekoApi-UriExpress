@@ -155,7 +155,13 @@ function App() {
         </main>
         <footer className="wrap">
           <span>© {brand.name}</span>
-          <span>New API &nbsp; / &nbsp; v1</span>
+          <span>
+            New API &nbsp;{' '}
+            {config?.forwarding
+              .filter((rule) => rule.enabled)
+              .map((rule) => rule.path)
+              .join(' · ')}
+          </span>
         </footer>
       </div>
     </ThemeProvider>

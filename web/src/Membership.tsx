@@ -11,6 +11,9 @@ export function TierTable({ tiers }: { tiers: Tier[] }) {
           <th>累计消费</th>
           <th>每分钟</th>
           <th>每日</th>
+          <th>
+            链接数<small> / 可自定义</small>
+          </th>
         </tr>
       </thead>
       <tbody>
@@ -22,6 +25,9 @@ export function TierTable({ tiers }: { tiers: Tier[] }) {
             <td>{tier.minimum ? `≥ ${money(tier.minimum)}` : '无门槛'}</td>
             <td>{limit(tier.rpm)}</td>
             <td>{limit(tier.daily_limit)}</td>
+            <td>
+              {tier.link_limit} / {tier.custom_limit}
+            </td>
           </tr>
         ))}
       </tbody>
@@ -75,7 +81,7 @@ export function MemberCard({ member: m, cfg, used, override }: Props) {
           <dd>{m.daily_remaining?.toLocaleString() ?? '不限'}</dd>
         </div>
       </dl>
-      <p>同一账户的所有密钥共享次数，每日 00:00（北京时间）重置。</p>
+      <p>所有密钥和加速链接共用次数，每日 00:00（北京时间）重置。</p>
     </Paper>
   )
 }

@@ -39,6 +39,9 @@ type Config struct {
 	Timeout        time.Duration  `yaml:"newapi_timeout"`
 	RPM            int            `yaml:"requests_per_minute"`
 	DailyLimit     int64          `yaml:"daily_request_limit"`
+	LinkLimit      int            `yaml:"link_limit"`
+	CustomLimit    int            `yaml:"custom_limit"`
+	Forwarding     []ForwardRule  `yaml:"forwarding"`
 	HigherTiers    []Tier         `yaml:"vip_tiers"`
 	Retention      int            `yaml:"log_retention_days"`
 	SecureCookies  bool           `yaml:"secure_cookies"`
@@ -171,6 +174,19 @@ func (c Config) validate() error {
 	if len(c.HigherTiers) >= 20 {
 		return errors.New("最多可设置 20 个会员等级。")
 	}
+	seen := make(map[string]bool)
+	for _, rule := range c.Forwarding {
+		if (rule.Path != "/v1" && rule.Path != "/v2" && rule.Path != "/api") || seen[rule.Path] {
+			return errors.New("仅支持 /v1、/v2 和 /api，每条路径最多配置一次。")
+		}
+		seen[rule.Path] = true
+		if rule.RPM < 0 || rule.RPM > 1000000 || rule.Daily < 0 || rule.Daily > 1e10 {
+			return fmt.Errorf("%s 的每分钟上限应为 0–1,000,000，每日上限应为 0–100 亿。", rule.Path)
+		}
+	}
+	if c.defaultPath() == "" {
+		return errors.New("请至少启用一条转发路径。")
+	}
 	previous := int64(-1)
 	for i, tier := range c.tiers() {
 		if tier.Minimum <= previous || tier.Minimum > math.MaxInt64/c.QuotaPerUnit {
@@ -178,6 +194,9 @@ func (c Config) validate() error {
 		}
 		if tier.RPM < 0 || tier.RPM > 1000000 || tier.Daily < 0 || tier.Daily > 1e10 {
 			return fmt.Errorf("VIP %d 的每分钟上限应为 0–1,000,000，每日上限应为 0–100 亿。", i+1)
+		}
+		if tier.LinkLimit < 1 || tier.LinkLimit > 50 || tier.CustomLimit < 0 || tier.CustomLimit > tier.LinkLimit {
+			return fmt.Errorf("VIP %d 的链接总数应为 1–50，自定义名额不能为负或超过总数。", i+1)
 		}
 		previous = tier.Minimum
 	}

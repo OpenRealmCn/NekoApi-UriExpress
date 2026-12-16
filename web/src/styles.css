@@ -297,6 +297,9 @@ form .primary {
   font-weight: 500;
   color: var(--sub);
 }
+.tier-table small {
+  font: inherit;
+}
 .tier-table tbody tr {
   border-top: 1px solid var(--line);
 }
@@ -399,6 +402,67 @@ pre {
 .copybox button {
   flex-shrink: 0;
 }
+.links {
+  margin-top: 22px;
+}
+.link-toolbar {
+  margin-bottom: 12px;
+}
+.link-toolbar .MuiButton-root {
+  flex-shrink: 0;
+}
+.card .link-usage,
+.link-item strong {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.links .MuiAlert-root {
+  margin-top: 14px;
+}
+.link-item {
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+  padding: 18px 0 8px;
+}
+.link-item .copybox {
+  margin: 10px 0 6px;
+  padding: 10px 12px 10px 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.link-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.link-actions .MuiButton-colorError {
+  margin-left: auto;
+}
+.link-preview,
+.activation-terms {
+  background-color: color-mix(in srgb, currentColor 5%, transparent);
+  padding: 14px 16px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.7;
+}
+.activation-terms p {
+  margin: 8px 0 0;
+  font-size: 14px;
+}
+.activation-terms {
+  margin: 16px 0;
+}
+.MuiDialog-root .MuiDialogContent-root p {
+  color: inherit;
+}
+.MuiDialog-root .link-preview {
+  font-family: monospace;
+  margin: 16px 0;
+}
 .metrics {
   display: flex;
   gap: 12px;
@@ -446,7 +510,18 @@ pre {
 }
 .tier-edit {
   align-items: center;
-  grid-template-columns: 65px repeat(3, minmax(0, 1fr)) 64px;
+  grid-template-columns: 61px 1.25fr 1.12fr 1.05fr 0.85fr 1fr 56px;
+  gap: 14px 12px;
+}
+.path-edit {
+  display: grid;
+  grid-template-columns: 125px repeat(2, minmax(0, 1fr));
+  align-items: center;
+  margin: 24px 0;
+  gap: 18px 16px;
+}
+.path-edit code {
+  font-weight: 600;
 }
 .settings-bar.MuiPaper-root {
   position: sticky;
@@ -558,11 +633,26 @@ pre {
   font-size: 14px;
   overflow-wrap: anywhere;
 }
+@media (min-width: 921px) and (max-width: 1199px) {
+  .tier-edit {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 24px 16px;
+    border-top: 1px solid var(--line);
+    padding-top: 24px;
+  }
+  .tier-edit .vip {
+    justify-self: start;
+  }
+}
 @media (max-width: 920px) {
   .brand-editor,
   .settings-grid,
   .tier-edit {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .path-edit {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
   }
   .tier-edit {
     justify-items: start;
@@ -587,6 +677,18 @@ pre {
   .tier-table,
   .tier-table thead th {
     font-size: 13px;
+  }
+  .tier-table small {
+    display: block;
+    font-size: 11px;
+  }
+  .tier-table .vip {
+    font-size: 12px;
+    padding: 3px 5px;
+  }
+  .link-item .copybox {
+    gap: 4px;
+    padding-right: 6px;
   }
   .allowance {
     grid-template-columns: 1fr;

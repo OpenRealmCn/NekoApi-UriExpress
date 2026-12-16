@@ -34,6 +34,8 @@ func TestNginxRelay(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
+		case "/v2/models", "/api/usage/token/test", "/api", "/api/":
+			fmt.Fprint(w, r.URL.RequestURI())
 		case "/v1/chat/completions":
 			if n, err := io.Copy(io.Discard, r.Body); err != nil || n != 8192 {
 				w.WriteHeader(400)
@@ -151,12 +153,38 @@ http {
 	if err := json.Unmarshal([]byte(me), &v); err != nil || v.Profile.Base == "" {
 		t.Fatal("missing authorized route", err)
 	}
-	base := strings.TrimPrefix(v.Profile.Base, s.cfg.PublicURL)
+	prefix := strings.TrimPrefix(v.Profile.Base, s.cfg.PublicURL)
+	if !strings.HasSuffix(prefix, "/") {
+		t.Fatal("a shared link should end at the prefix")
+	}
+	base := prefix + "v1"
 	auth := http.Header{"Authorization": {"Bearer sk-userAAAA"}, "Cookie": {"fixture=private"}}
 	const marker = "fixture-query-credential"
 	request(base+"/models?key="+marker, "", auth, 400)
 	request(base+"/models", "", http.Header{"Sec-Fetch-Dest": {"document"}, "Authorization": {"Bearer sk-userAAAA"}}, 403)
 	request(base+"/models", "", auth, 200)
+	request(prefix+"models", "", auth, 200)
+	rootPath := strings.TrimSuffix(prefix, "/")
+	request(rootPath+"/api/usage/token/test", "", auth, 404)
+	multi := s.cfg
+	multi.LinkLimit, multi.CustomLimit = 2, 1
+	multi.Forwarding = []ForwardRule{{Path: "/v1", Enabled: true}, {Path: "/v2", Enabled: true}, {Path: "/api", Enabled: true, Daily: 1}}
+	s.activate(multi, SettingsRow{Revision: 2})
+	request("/api/user/links", `{"prefix":"myapp"}`, http.Header{"Cookie": {cookie}, "Content-Type": {"application/json"}, "X-Uriexpress": {"1"}}, 200)
+	request("/myapp/models", "", auth, 200)
+	request("/myapp/v1/models", "", auth, 200)
+	request("/myapp//v1/models", "", auth, 200)
+	request("/myapp/v1//models", "", auth, 404)
+	for _, path := range []string{"/v2/models", "/api/usage/token/test?limit=3"} {
+		_, body := request("/myapp"+path, "", auth, 200)
+		if body != path {
+			t.Fatalf("forwarded %q as %q", path, body)
+		}
+	}
+	limitedAPI, _ := request(rootPath+"/api/usage/token/test", "", auth, 429)
+	if limitedAPI.Get("Retry-After") == "" {
+		t.Fatal("missing shared path retry interval")
+	}
 	stream, body := request(base+"/chat/completions", strings.Repeat(" ", 8192), auth, 200)
 	if stream.Get("Content-Type") != "text/event-stream" || body != "data: fixture\n\n" || stream.Get("Content-Disposition") != "" {
 		t.Fatal("stream was altered or forced to download")
@@ -167,10 +195,25 @@ http {
 		body != "<p>fixture</p>" {
 		t.Fatal("unsafe download response")
 	}
+	multi.Forwarding = []ForwardRule{{Path: "/v2", Enabled: true}}
+	s.activate(multi, SettingsRow{Revision: 3})
+	if _, body = request("/myapp/models", "", auth, 200); body != "/v2/models" {
+		t.Fatalf("unversioned request did not follow enabled version: %q", body)
+	}
+	request("/myapp/v1/models", "", auth, 404)
+	multi.Forwarding = []ForwardRule{{Path: "/api", Enabled: true}}
+	s.activate(multi, SettingsRow{Revision: 4})
+	request("/myapp/models", "", auth, 404)
+	request("/myapp/api/usage/token/test", "", auth, 200)
+	for _, path := range []string{"/api", "/api/"} {
+		if _, body = request("/myapp"+path, "", auth, 200); body != path {
+			t.Fatalf("API root not preserved: %q", body)
+		}
+	}
 	// Force a real auth_request 429 without depending on a quota window.
 	limitedCfg := s.cfg
 	limitedCfg.IdentityTTL = 0
-	s.activate(limitedCfg, SettingsRow{Revision: 2})
+	s.activate(limitedCfg, SettingsRow{Revision: 5})
 	for len(s.lookups) < cap(s.lookups) {
 		s.lookups <- struct{}{}
 	}

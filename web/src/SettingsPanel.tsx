@@ -35,6 +35,7 @@ function directHint(key: (typeof sites)[number][0], value: string, allowed: stri
 }
 const limits = [
   ['unit', '每美元对应额度', 1, 1e12],
+  ['cooldown_seconds', '单条链接重置间隔（秒）', 0, 31536000],
   ['session_seconds', '新会话有效期（秒）', 60, 86400],
   ['cache_seconds', '账户归属缓存（秒）', 0, 300],
   ['timeout_ms', 'New API 超时（毫秒）', 1000, 25000],
@@ -44,6 +45,8 @@ const fields = [
   ['minimum', '最低累计消费（美元）', Number.MAX_SAFE_INTEGER],
   ['rpm', '每分钟请求上限', 1000000],
   ['daily_limit', '每日请求上限', 1e10],
+  ['link_limit', '链接总数', 50],
+  ['custom_limit', '自定义前缀名额', 50],
 ] as const
 
 type Props = { revision: number; onExpired: (e: Error) => void }
@@ -105,6 +108,7 @@ export default function SettingsPanel({ revision, onExpired }: Props) {
   }
   const needsPassword = (values: Settings) =>
     sites.some(([key]) => values[key] !== info.values[key]) ||
+    JSON.stringify(values.forwarding) !== JSON.stringify(info.values.forwarding) ||
     values.secure_cookies !== info.values.secure_cookies ||
     values.trusted_proxies.join('\n') !== info.values.trusted_proxies.join('\n')
   const directHints = sites.map(([key]) => directHint(key, draft[key], info.internal_http_origin))
@@ -118,6 +122,9 @@ export default function SettingsPanel({ revision, onExpired }: Props) {
   }
   const editTier = (i: number, field: keyof Tier, value: number) =>
     edit({ tiers: draft.tiers.map((t, j) => (j === i ? { ...t, [field]: value } : t)) })
+  const editPath = (index: number, patch: Partial<Settings['forwarding'][number]>) =>
+    edit({ forwarding: draft.forwarding.map((rule, i) => (i === index ? { ...rule, ...patch } : rule)) })
+  const hasPaths = draft.forwarding.some((rule) => rule.enabled)
   const save = async (reset: boolean) => {
     setBusy(true)
     setError('')
@@ -153,7 +160,7 @@ export default function SettingsPanel({ revision, onExpired }: Props) {
       className="settings"
       onSubmit={(e) => {
         e.preventDefault()
-        if (dirty && approved && !busy && !uploading && !stale) save(false)
+        if (dirty && hasPaths && approved && !busy && !uploading && !stale) save(false)
       }}
     >
       <fieldset disabled={busy}>
@@ -182,7 +189,10 @@ export default function SettingsPanel({ revision, onExpired }: Props) {
               添加等级
             </Button>
           </div>
-          <p>VIP 1 的消费门槛即开通条件。各档门槛须逐级提高，请求上限填 0 表示不限。</p>
+          <p>
+            VIP 1 的消费门槛即开通条件。各档门槛须逐级提高，请求上限填 0 表示不限。每个账户可有 1–50
+            条链接，自定义前缀计入总数。
+          </p>
           {draft.tiers.map((tier, i) => (
             <div className="tier-edit" role="group" aria-label={`VIP ${i + 1}`} key={i}>
               <span className="vip">VIP {i + 1}</span>
@@ -194,7 +204,14 @@ export default function SettingsPanel({ revision, onExpired }: Props) {
                   required
                   label={label}
                   value={Number.isNaN(tier[key]) ? '' : tier[key]}
-                  slotProps={{ htmlInput: { min: 0, max, step: 1 } }}
+                  error={key === 'custom_limit' && tier.custom_limit > tier.link_limit}
+                  slotProps={{
+                    htmlInput: {
+                      min: key === 'link_limit' ? 1 : 0,
+                      max: key === 'custom_limit' ? tier.link_limit : max,
+                      step: 1,
+                    },
+                  }}
                   onChange={(e) => editTier(i, key, (e.target as HTMLInputElement).valueAsNumber)}
                 />
               ))}
@@ -209,13 +226,53 @@ export default function SettingsPanel({ revision, onExpired }: Props) {
               )}
             </div>
           ))}
-          <p>同一账户共享额度。已用次数会保留到下次重置，个人限流优先于等级的每分钟上限。</p>
+          <p>调低名额时按创建顺序保留可用链接，超出的链接暂停使用。恢复名额后可继续使用原地址。</p>
+        </Paper>
+        <Paper className="card" elevation={0}>
+          <h3>转发路径</h3>
+          <p>
+            每条链接自动支持所有已开启的路径。客户端省略版本时，常用模型接口优先使用 /v1；仅开启 /v2 时使用
+            /v2。
+          </p>
+          <p>
+            每条路径按账户独立计数，适用于所有等级。填 0 表示该项不限，账户仍受 VIP 总额度或单独设置的 RPM
+            限制。
+          </p>
+          {draft.forwarding.map((rule, i) => (
+            <div className="path-edit" role="group" aria-label={rule.path} key={rule.path}>
+              <FormControlLabel
+                label={<code>{rule.path}</code>}
+                control={
+                  <Switch checked={rule.enabled} onChange={(_, enabled) => editPath(i, { enabled })} />
+                }
+              />
+              {(['rpm', 'daily_limit'] as const).map((name) => (
+                <TextField
+                  key={name}
+                  type="number"
+                  size="small"
+                  label={name === 'rpm' ? '每账户每分钟上限' : '每账户每日上限'}
+                  value={Number.isNaN(rule[name]) ? '' : rule[name]}
+                  required
+                  slotProps={{ htmlInput: { min: 0, max: name === 'rpm' ? 1000000 : 1e10, step: 1 } }}
+                  onChange={(e) => editPath(i, { [name]: (e.target as HTMLInputElement).valueAsNumber })}
+                />
+              ))}
+            </div>
+          ))}
+          {!hasPaths && <Alert severity="error">请至少启用一条转发路径。</Alert>}
+          <p>
+            开启 /api 后，专属地址下的整个 /api 路径都可转发。网关校验 Key
+            归属，具体操作权限由上游判断。本站管理接口不受影响。
+          </p>
         </Paper>
         <Paper className="card" elevation={0}>
           <h3>站点与线路</h3>
           <p>请确保查询和转发使用同一套 New API 账户。保存后，已有连接可继续使用，新请求切换到新地址。</p>
           {!approved && !directHints.some(Boolean) && (
-            <Alert severity="warning">此地址组合尚未获准接收密钥。请先在部署配置的 trusted_upstreams 中登记。</Alert>
+            <Alert severity="warning">
+              此地址组合尚未获准接收密钥。请先在部署配置的 trusted_upstreams 中登记。
+            </Alert>
           )}
           {info.internal_http_origin ? (
             <div className="row origin-shortcut">
@@ -278,7 +335,10 @@ export default function SettingsPanel({ revision, onExpired }: Props) {
         </Paper>
         <Paper className="card" elevation={0}>
           <h3>会话安全与代理</h3>
-          <p>Cookie 策略在下次登录时生效。可信代理列表仅用于独立运行的应用；Compose 网关的上一跳由部署配置管理。</p>
+          <p>
+            Cookie 策略在下次登录时生效。可信代理列表仅用于独立运行的应用；Compose
+            网关的上一跳由部署配置管理。
+          </p>
           <div className="settings-grid">
             <FormControlLabel
               label="仅通过 HTTPS 发送 Cookie"
@@ -329,7 +389,11 @@ export default function SettingsPanel({ revision, onExpired }: Props) {
             <Button onClick={resetDraft} disabled={busy || uploading}>
               {stale ? '重新加载' : '撤销修改'}
             </Button>
-            <Button variant="contained" type="submit" disabled={!dirty || !approved || busy || uploading || stale}>
+            <Button
+              variant="contained"
+              type="submit"
+              disabled={!dirty || !hasPaths || !approved || busy || uploading || stale}
+            >
               {busy ? '正在保存…' : '保存并应用'}
             </Button>
           </div>

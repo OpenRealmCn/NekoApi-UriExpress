@@ -53,13 +53,13 @@ server {
         proxy_buffering off;
         {{template "control" .}}
     }
-    location ~ ^/api/(user|admin)/login/?$ {
+    location ~ ^/api/(user/(login|activate)|admin/login)/?$ {
         limit_req zone=login_clients burst=10 nodelay;
         {{template "control" .}}
     }
     location ^~ /internal/ { return 404; }
-    # Bare /v1 and /v1/ stay with the app for connection instructions.
-    location ~ "^/[a-f0-9]{32}/v1/." {
+    # Go checks the enabled paths and limits on each request, without a reload.
+    location ~ "^/{{.Route}}/(?:(?:v1|v2)/.|(?:api|{{.ModelEndpoints}})(?:/|$))" {
         client_max_body_size 128m;
         # nginx error entries include the original, unredacted request line.
         error_log /dev/null;

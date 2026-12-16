@@ -20,6 +20,12 @@ public_url: https://fast.example.com
 newapi_url: https://api.example.com
 # 现有的加速 Base URL，必须以 /v1 结尾。它与 newapi_url 应属于同一套 New API。
 accelerated_url: https://upstream.example.com/v1
+# 一个专属前缀共用所有已开放路径。客户端自带版本时保留；常用模型接口省略版本时优先 /v1，其次 /v2。
+# 每条路径按账户单独计数，0 表示该项不限；同时受 VIP 总额度约束。
+forwarding:
+  - {path: /v1, enabled: true, rpm: 0, daily_limit: 0}
+  - {path: /v2, enabled: false, rpm: 0, daily_limit: 0}
+  - {path: /api, enabled: false, rpm: 0, daily_limit: 0}
 quota_per_unit: 500000
 minimum_usage: 100  # 账户累计消费，整数美元；设为 0 免门槛
 reset_cooldown: 24h
@@ -28,6 +34,8 @@ identity_ttl: 60s
 newapi_timeout: 8s
 requests_per_minute: 120  # 与 minimum_usage、daily_request_limit 一起定义 VIP 1
 daily_request_limit: 0    # 同一账户所有 Key 共享，北京时间零点重置；各项上限分别设为 0 表示该项不限
+link_limit: 1             # VIP 1 可用链接总数（1–50）
+custom_limit: 0           # 其中可使用独占自定义路径的数量，0 表示关闭
 vip_tiers: []             # 从 VIP 2 开始，按 minimum_usage 升序，在管理后台添加
 log_retention_days: 30
 secure_cookies: true

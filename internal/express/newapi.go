@@ -1,12 +1,14 @@
 package express
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -20,10 +22,11 @@ var (
 )
 
 type Identity struct {
-	UID     int64  `json:"uid"`
-	Used    *int64 `json:"used,omitempty"`
-	Expires int64  `json:"expires,omitempty"`
-	proof   string // only returned by a live lookup; never serialized in the identity cache
+	UID             int64  `json:"uid"`
+	Used            *int64 `json:"used,omitempty"`
+	Expires         int64  `json:"expires,omitempty"`
+	proof           string // only returned by a live lookup; never serialized in the identity cache
+	activationModel string // available only for an unused key with an empty log
 }
 
 type NewAPI struct {
@@ -76,8 +79,9 @@ func (n *NewAPI) Lookup(ctx context.Context, key string) (Identity, error) {
 		Code    bool `json:"code"`
 		Success bool `json:"success"`
 		Data    *struct {
-			UserID    int64 `json:"user_id"`
-			Expires   int64 `json:"expires_at"`
+			UserID    int64  `json:"user_id"`
+			TokenUsed *int64 `json:"total_used"`
+			Expires   int64  `json:"expires_at"`
 			UserQuota struct {
 				TotalUsed *int64 `json:"total_used"`
 			} `json:"user_quota"`
@@ -98,7 +102,13 @@ func (n *NewAPI) Lookup(ctx context.Context, key string) (Identity, error) {
 	}
 	// Read-only usage and log endpoints may accept exhausted keys. The models
 	// route runs New API's relay authorization without generating content.
-	if err := n.get(ctx, "/v1/models", key, nil); err != nil {
+	var models modelList
+	var dest any
+	unused := id.UID == 0 && usage.Data.TokenUsed != nil && *usage.Data.TokenUsed == 0
+	if unused {
+		dest = &models
+	}
+	if err := n.get(ctx, "/v1/models", key, dest); err != nil {
 		return Identity{}, err
 	}
 	if id.UID > 0 {
@@ -116,6 +126,10 @@ func (n *NewAPI) Lookup(ctx context.Context, key string) (Identity, error) {
 	if !logs.Success {
 		return Identity{}, errNewAPI
 	}
+	if unused && logs.Data != nil && len(logs.Data) == 0 {
+		id.activationModel = models.chatModel()
+		return id, errUnverified
+	}
 	for _, entry := range logs.Data {
 		if entry.UID <= 0 || (id.UID != 0 && id.UID != entry.UID) {
 			return Identity{}, errUnverified
@@ -126,4 +140,65 @@ func (n *NewAPI) Lookup(ctx context.Context, key string) (Identity, error) {
 		return Identity{}, errUnverified
 	}
 	return id, nil
+}
+
+type modelList struct {
+	Data []struct {
+		ID    string   `json:"id"`
+		Types []string `json:"supported_endpoint_types"`
+	} `json:"data"`
+}
+
+var nonChat = regexp.MustCompile(`(?i)embed|rerank|image|dall-e|video|audio|tts|whisper|moderation|realtime|sora|search|transcri`)
+var smallChat = regexp.MustCompile(`(?i)mini|nano|flash|lite|small|haiku`)
+
+func (models modelList) chatModel() string {
+	best, score := "", -1
+	for _, model := range models.Data {
+		if model.ID == "" || len(model.ID) > 160 || strings.ContainsAny(model.ID, "\r\n\t") || nonChat.MatchString(model.ID) {
+			continue
+		}
+		rank := 0
+		if len(model.Types) != 0 {
+			if !slices.Contains(model.Types, "openai") {
+				continue
+			}
+			rank += 2
+		}
+		if smallChat.MatchString(model.ID) {
+			rank++
+		}
+		if rank > score || (rank == score && model.ID < best) {
+			best, score = model.ID, rank
+		}
+	}
+	return best
+}
+
+// Only this explicitly confirmed operation may generate a completion. The
+// client does not follow redirects. Never retry a possibly billable POST.
+func (n *NewAPI) sendHi(ctx context.Context, key, model string) error {
+	body, err := json.Marshal(map[string]any{
+		"model": model, "max_tokens": 1, "stream": false, "n": 1,
+		"messages": []map[string]string{{"role": "user", "content": "hi"}},
+	})
+	if err != nil || model == "" || !validKey.MatchString(key) {
+		return errNewAPI
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.origin+"/v1/chat/completions", bytes.NewReader(body))
+	if err != nil || strings.EqualFold(req.URL.Hostname(), "api.example.com") {
+		return errNewAPI
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := n.client.Do(req)
+	if err != nil {
+		return errNewAPI
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return errNewAPI
+	}
+	_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	return err
 }

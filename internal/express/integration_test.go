@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/alicebob/miniredis/v2"
@@ -67,7 +68,12 @@ func testStorage(t *testing.T) (*gorm.DB, *redis.Client) {
 
 func fixture(t *testing.T) (*Service, http.Handler) {
 	t.Helper()
-	fake := httptest.NewServer(http.HandlerFunc(upstream))
+	return fixtureWithOrigin(t, http.HandlerFunc(upstream))
+}
+
+func fixtureWithOrigin(t *testing.T, origin http.Handler) (*Service, http.Handler) {
+	t.Helper()
+	fake := httptest.NewServer(origin)
 	t.Cleanup(fake.Close)
 	cfg, err := LoadConfig("../../config.example.yaml")
 	if err != nil {
@@ -130,7 +136,7 @@ func TestKeyFlow(t *testing.T) {
 	call("/api/user/login", `{"key":"sk-disabled"}`, nil, 401)
 	a := login("sk-userAAAA")
 	base := me(a).Base
-	if base == "" {
+	if !strings.HasSuffix(base, "/") {
 		t.Fatal("missing route at threshold")
 	}
 	limited := login("sk-limitedA")
@@ -143,7 +149,7 @@ func TestKeyFlow(t *testing.T) {
 	}
 	models := httptest.NewRequest("GET", "/internal/auth", nil)
 	models.Header.Set("X-Gateway-Secret", s.gateway)
-	models.Header.Set("X-Original-URI", strings.TrimPrefix(base, s.cfg.PublicURL)+"/models")
+	models.Header.Set("X-Original-URI", strings.TrimPrefix(base, s.cfg.PublicURL)+"v1/models")
 	models.Header.Set("Authorization", "Bearer sk-userAAAA")
 	result := httptest.NewRecorder()
 	h.ServeHTTP(result, models)
@@ -154,7 +160,7 @@ func TestKeyFlow(t *testing.T) {
 		t.Helper()
 		r := httptest.NewRequest("GET", "/internal/auth", nil)
 		r.Header.Set("X-Gateway-Secret", s.gateway)
-		r.Header.Set("X-Original-URI", strings.TrimPrefix(path, s.cfg.PublicURL)+"/realtime?model=audio")
+		r.Header.Set("X-Original-URI", strings.TrimPrefix(path, s.cfg.PublicURL)+"v1/realtime?model=audio")
 		r.Header.Set("Sec-WebSocket-Protocol", "realtime, openai-insecure-api-key."+key)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
@@ -167,10 +173,13 @@ func TestKeyFlow(t *testing.T) {
 	}
 	check(base, "sk-limitedA", 204)
 	check(base, "sk-userBBBB", 403)
-	call("/api/user/reset", "{}", a, 403)
-	if current := me(a); current.Base != base || current.ResetAt != nil {
-		t.Fatal("denied reset changed account")
+	call("/api/user/reset", "{}", a, 200)
+	call("/api/user/reset", "{}", a, 409)
+	check(base, "sk-userAAAA", 404)
+	if current := me(a); current.Base == base || current.NextReset == nil {
+		t.Fatal("reset did not rotate the address or set cooldown")
 	}
+	base = me(a).Base
 	call("/api/admin/overview", "", a, 401)
 	admin := call("/api/admin/login", `{"username":"admin","password":"password-test"}`, nil, 204).Result().Cookies()[0]
 	call("/api/admin/accounts/41", `{"action":"admin_reset"}`, admin, 200)
@@ -207,7 +216,10 @@ func TestBaseURLInfo(t *testing.T) {
 		{base + "/", "text/html", 302},
 		{base, "*/*", 200},
 		{base + "/", "application/json", 200},
-		{"/bad/v1", "text/html", 404},
+		{"/myapp/", "text/html", 302},
+		{"/myapp", "application/json", 200},
+		{"/myapp/v2", "application/json", 404},
+		{"/admin/v1", "text/html", 404},
 		{base + "/models", "text/html", 404}, // Only the gateway handles real API calls.
 	} {
 		req := httptest.NewRequest("GET", tc.path, nil)
@@ -321,7 +333,24 @@ func TestBrowser(t *testing.T) {
 	if os.Getenv("BROWSER_TEST") != "1" {
 		t.Skip("opt-in browser test")
 	}
-	s, _ := fixture(t)
+	var activated atomic.Bool
+	s, _ := fixtureWithOrigin(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer sk-unusedKey" && !activated.Load() {
+			switch r.URL.Path {
+			case "/api/usage/token/":
+				fmt.Fprint(w, `{"code":true,"data":{"total_used":0}}`)
+			case "/api/log/token":
+				fmt.Fprint(w, `{"success":true,"data":[]}`)
+			case "/v1/models":
+				fmt.Fprint(w, `{"data":[{"id":"fixture-mini","supported_endpoint_types":["openai"]}]}`)
+			case "/v1/chat/completions":
+				activated.Store(true)
+				fmt.Fprint(w, `{"choices":[]}`)
+			}
+			return
+		}
+		upstream(w, r)
+	}))
 	h, err := s.Handler(os.DirFS("../../web/dist"))
 	if err != nil {
 		t.Fatal(err)

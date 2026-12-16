@@ -12,16 +12,28 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const routeID = `[a-f0-9]{32}`
+var baseRE = regexp.MustCompile(`^/(` + routeID + `)(/(?:v1|v2))?/?$`)
 
-var baseRE = regexp.MustCompile(`^/` + routeID + `/v1/?$`)
-var routeRE = regexp.MustCompile(`^/(` + routeID + `)(/v1/[a-zA-Z0-9._~:@+/-]+)$`)
+// Some clients append a version; others only append the endpoint name.
+// Only recognized model endpoints get a default version. Never infer /api.
+const modelEndpoints = `models|chat|completions|responses|messages|embeddings|files|batches|audio|images|videos|rerank|moderations|realtime|fine_tuning|assistants|threads|vector_stores|uploads`
+
+// Allow one extra slash only at the join between the copied URL and the
+// client's path. The forwarded URI is rebuilt from the validated segments.
+var routeRE = regexp.MustCompile(`^/(` + routeID + `)/{1,2}([a-zA-Z0-9._~:@+-]+)(/[a-zA-Z0-9._~:@+/-]*)?$`)
+var modelEndpointRE = regexp.MustCompile(`^(?:` + modelEndpoints + `)$`)
 var protocolRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // Give the same public instructions for every well-formed path, including
 // expired ones. Only a request to an actual endpoint verifies access.
-func baseURLInfo(c *gin.Context) {
-	if !baseRE.MatchString(c.Request.URL.EscapedPath()) {
+func (s *Service) baseURLInfo(c *gin.Context) {
+	m := baseRE.FindStringSubmatch(c.Request.URL.EscapedPath())
+	if m == nil || (len(m[1]) != 32 && !validName(m[1])) {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	cfg := s.active.Load()
+	if _, ok := cfg.enabledRule(m[2]); m[2] != "" && !ok {
 		c.Status(http.StatusNotFound)
 		return
 	}
@@ -30,8 +42,12 @@ func baseURLInfo(c *gin.Context) {
 		c.Redirect(http.StatusFound, "/docs")
 		return
 	}
+	message := "这是客户端的 Base URL。请用同一账户的 API 密钥请求已开放的接口。"
+	if version := cfg.defaultPath(); version != "/api" {
+		message += "示例：" + version + "/models。"
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"message": "这是客户端的 Base URL。请使用同一账户的 API 密钥请求此地址下的 /models，验证连接。",
+		"message": message,
 		"docs":    "/docs",
 	})
 }
@@ -75,6 +91,19 @@ func credentials(h http.Header, q url.Values) (string, string) {
 	return keys[0], strings.Join(protocols, ", ")
 }
 
+func (cfg Config) relayPath(head, tail string) (ForwardRule, string, bool) {
+	if modelEndpointRE.MatchString(head) {
+		version := cfg.defaultPath()
+		if version == "/api" {
+			return ForwardRule{}, "", false
+		}
+		rule, ok := cfg.enabledRule(version)
+		return rule, "/" + head + tail, ok
+	}
+	rule, ok := cfg.enabledRule("/" + head)
+	return rule, tail, ok && (head == "api" || len(tail) > 1)
+}
+
 func (s *Service) authorize(c *gin.Context) {
 	if subtle.ConstantTimeCompare([]byte(c.GetHeader("X-Gateway-Secret")), []byte(s.gateway)) != 1 {
 		c.Status(403)
@@ -82,7 +111,13 @@ func (s *Service) authorize(c *gin.Context) {
 	}
 	raw, query, _ := strings.Cut(c.GetHeader("X-Original-URI"), "?")
 	m := routeRE.FindStringSubmatch(raw)
-	if m == nil || strings.Contains(raw, "//") || strings.Contains(raw, "/./") || strings.Contains(raw, "/..") || strings.HasSuffix(raw, "/.") {
+	if m == nil || strings.Contains(m[3], "//") || strings.Contains(raw, "/./") || strings.Contains(raw, "/..") || strings.HasSuffix(raw, "/.") {
+		c.Status(404)
+		return
+	}
+	cfg := s.active.Load()
+	rule, endpoint, enabled := cfg.relayPath(m[2], m[3])
+	if !enabled || (len(m[1]) != 32 && !validName(m[1])) {
 		c.Status(404)
 		return
 	}
@@ -99,14 +134,14 @@ func (s *Service) authorize(c *gin.Context) {
 	ctx := c.Request.Context()
 	var a Account
 	start := time.Now()
-	if err = s.db.WithContext(ctx).First(&a, "route = ?", m[1]).Error; err != nil {
+	db := s.db.WithContext(ctx)
+	if err = db.Where("uid = (?)", db.Model(&Link{}).Select("uid").Where("route = ?", m[1])).First(&a).Error; err != nil {
 		problem(c, err)
 		return
 	}
-	event := Event{UID: a.UID, Action: "auth", Resource: strings.SplitN(m[2], "/", 4)[2]}
-	switch event.Resource {
-	case "models", "chat", "completions", "responses", "messages", "embeddings", "files", "batches", "audio", "images", "videos", "rerank", "moderations", "realtime":
-	default:
+	resource, _, _ := strings.Cut(strings.TrimPrefix(endpoint, "/"), "/")
+	event := Event{UID: a.UID, Action: "auth", Resource: resource}
+	if !modelEndpointRE.MatchString(event.Resource) {
 		event.Resource = "other"
 	}
 	defer func() {
@@ -118,7 +153,6 @@ func (s *Service) authorize(c *gin.Context) {
 			s.dropped.Add(1)
 		}
 	}()
-	cfg := s.active.Load()
 	if a.Blocked {
 		c.Status(403)
 		return
@@ -152,18 +186,38 @@ func (s *Service) authorize(c *gin.Context) {
 			problem(c, result.Error)
 			return
 		}
-		if err := s.db.WithContext(ctx).First(&a, "uid = ? AND route = ?", a.UID, m[1]).Error; err != nil {
+		if err := db.First(&a, "uid = ?", a.UID).Error; err != nil {
 			problem(c, err)
 			return
 		}
 	}
 	now := time.Now()
 	membership := a.membership(cfg.Config, now)
-	if membership == nil {
+	if membership == nil || a.Route == nil {
 		c.Status(403)
 		return
 	}
-	retry, err := s.consume(ctx, a, membership, now)
+	// The original random first link always fits in the first slot. Other
+	// links must also fit the current tier's custom and total allowances.
+	if len(m[1]) != 32 || *a.Route != m[1] {
+		links, err := accountLinks(db, a.UID)
+		if err != nil {
+			problem(c, err)
+			return
+		}
+		active := false
+		for _, link := range cfg.linkViews(links, membership) {
+			if link.Route == m[1] {
+				active = link.Active
+				break
+			}
+		}
+		if !active {
+			c.Status(403)
+			return
+		}
+	}
+	retry, err := s.consume(ctx, a, membership, now, rule)
 	if err != nil {
 		problem(c, err)
 		return
@@ -173,7 +227,7 @@ func (s *Service) authorize(c *gin.Context) {
 		c.Status(429)
 		return
 	}
-	path := m[2]
+	path := rule.Path + endpoint
 	if tail := q.Encode(); tail != "" {
 		path += "?" + tail
 	}

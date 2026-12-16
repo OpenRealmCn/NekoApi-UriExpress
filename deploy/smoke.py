@@ -31,17 +31,18 @@ def save(**changes):
 
 info = json.load(client.open(root + "/api/admin/settings"))
 values = info["values"]
-values["tiers"].append({"minimum": public["minimum"] + 1, "rpm": 300, "daily_limit": 10000})
+values["tiers"].append({"minimum": public["minimum"] + 1, "rpm": 300, "daily_limit": 10000,
+                        "link_limit": 3, "custom_limit": 2})
 applied = save(revision=info["revision"], values=values)
 assert json.load(client.open(root + "/api/config"))["tiers"] == values["tiers"]
 restored = save(revision=applied["revision"], restore=True)
 assert not restored["custom"] and restored["values"]["tiers"] == public["tiers"]
 base = "/" + "a" * 32 + "/v1"
-for path in (base, base + "/"):
+for path in (base, base + "/", "/myapp/"):
     assert json.load(client.open(root + path))["docs"] == "/docs"
     browser = urllib.request.Request(root + path + "?example=1", headers={"Accept": "text/html"})
     assert client.open(browser).geturl() == root + "/docs"
-for path, status in [("/internal/auth", 404), ("/bad/v1", 404), (base + "/models", 401),
+for path, status in [("/internal/auth", 404), ("/admin/v1", 404), (base + "/models", 401),
                      (base + "/models?key=sk-testFixture", 400)]:
     try:
         client.open(root + path)
@@ -54,6 +55,10 @@ if os.getenv("NEWAPI_NETWORK") == "uriexpress-origin-ci":
     assert direct == "http://uri-ci-new-api:3000"
     values = restored["values"]
     values.update(newapi_url=direct, accelerated_url=direct + "/v1")
+    values["tiers"][0].update(link_limit=2, custom_limit=1)
+    for rule in values["forwarding"]:
+        if rule["path"] == "/v2":
+            rule.update(enabled=True, daily_limit=1)
     applied = save(revision=restored["revision"], values=values, password=env["INITIAL_ADMIN_PASSWORD"])
     assert "uri-ci-new-api" not in client.open(root + "/api/config").read().decode()
     # Exercise both the Go lookup and Nginx relay, through the assigned path.
@@ -62,8 +67,21 @@ if os.getenv("NEWAPI_NETWORK") == "uriexpress-origin-ci":
                                    headers={"Content-Type": "application/json", "X-UriExpress": "1"})
     assert client.open(login).status == 204
     profile = json.load(client.open(root + "/api/user/me"))["profile"]
-    endpoint = root + urlsplit(profile["base_url"]).path
+    prefix = root + urlsplit(profile["base_url"]).path
+    assert prefix.endswith("/")
+    endpoint = prefix + "v1"
     auth = {"Authorization": "Bearer " + key}
+    add_link = urllib.request.Request(root + "/api/user/links", b'{"prefix":"myapp"}',
+                                     headers={"Content-Type": "application/json", "X-UriExpress": "1"})
+    links = json.load(client.open(add_link))["profile"]["links"]
+    assert len(links) == 2 and links[1]["base_url"].endswith("/myapp/")
+    assert client.open(urllib.request.Request(root + "/myapp/models", headers=auth)).status == 200
+    assert json.load(client.open(urllib.request.Request(root + "/myapp/v2/models", headers=auth))) == {"version": 2}
+    try:
+        client.open(urllib.request.Request(prefix + "v2/models", headers=auth))
+        raise AssertionError("path limit not shared across links")
+    except HTTPError as exc:
+        assert exc.code == 429 and exc.headers["Retry-After"]
     response = client.open(urllib.request.Request(endpoint + "/models", headers=auth))
     assert "sandbox" in response.headers["Content-Security-Policy"]
     assert response.headers["X-Content-Type-Options"] == "nosniff"

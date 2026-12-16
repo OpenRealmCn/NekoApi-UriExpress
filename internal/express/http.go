@@ -60,18 +60,23 @@ func (s *Service) Handler(assets fs.FS) (http.Handler, error) {
 		c.Status(204)
 	})
 	r.GET("/internal/auth", s.authorize)
-	for _, path := range []string{"/:route/v1", "/:route/v1/"} {
-		r.Match([]string{http.MethodGet, http.MethodHead}, path, baseURLInfo)
+	for _, path := range []string{"", "/v1", "/v2"} {
+		for _, suffix := range []string{"", "/"} {
+			r.Match([]string{http.MethodGet, http.MethodHead}, "/:route"+path+suffix, s.baseURLInfo)
+		}
 	}
 	r.GET("/api/config", func(c *gin.Context) { c.JSON(200, s.active.Load().public()) })
 	r.GET("/api/config/stream", s.configStream)
 	r.GET("/api/branding/:file", s.brandLogo)
 	r.POST("/api/user/login", s.login("user"))
+	r.POST("/api/user/activate", s.login("user"))
 	r.POST("/api/admin/login", s.login("admin"))
 	u := r.Group("/api/user", s.protected("user"))
 	u.POST("/logout", s.logout("user"))
 	u.GET("/me", s.me)
-	u.POST("/reset", func(c *gin.Context) { fail(c, 403, "仅管理员可以重置账户地址。") })
+	u.POST("/reset", s.editLink("reset"))
+	u.POST("/links", s.editLink("create"))
+	u.POST("/links/delete", s.editLink("delete"))
 	a := r.Group("/api/admin", s.protected("admin"))
 	a.POST("/logout", s.logout("admin"))
 	a.POST("/password", s.rotatePassword)
@@ -126,8 +131,17 @@ func (s *Service) me(c *gin.Context) {
 			return
 		}
 	}
+	// An admin reset might have invalidated this session after loading a.
+	db := s.db.WithContext(ctx)
+	valid := db.Model(&Account{}).Select("uid").Where("uid = ? AND session_version = ?", v.UID, v.Version)
+	links, err := accountLinks(db.Where("uid IN (?)", valid), v.UID)
+	if err != nil {
+		problem(c, err)
+		return
+	}
+	profile := cfg.profile(a, v.CanRead, links)
 	if !v.CanRead {
-		c.JSON(200, gin.H{"profile": cfg.profile(a, false), "stats": nil})
+		c.JSON(200, gin.H{"profile": profile, "stats": nil})
 		return
 	}
 	stats, err := s.stats(c, v.UID)
@@ -135,7 +149,7 @@ func (s *Service) me(c *gin.Context) {
 		problem(c, err)
 		return
 	}
-	c.JSON(200, gin.H{"profile": cfg.profile(a, v.CanRead), "stats": stats})
+	c.JSON(200, gin.H{"profile": profile, "stats": stats})
 }
 
 type Stats struct {
@@ -193,8 +207,21 @@ func (s *Service) accounts(c *gin.Context) {
 	}
 	profiles := make([]Profile, 0, len(list))
 	cfg := s.active.Load()
+	var uids []int64
 	for _, acct := range list {
-		profiles = append(profiles, cfg.profile(acct, true))
+		uids = append(uids, acct.UID)
+	}
+	var links []Link
+	if err := s.db.WithContext(c.Request.Context()).Where("uid IN ?", uids).Order("id").Find(&links).Error; err != nil {
+		problem(c, err)
+		return
+	}
+	byAccount := make(map[int64][]Link)
+	for _, link := range links {
+		byAccount[link.UID] = append(byAccount[link.UID], link)
+	}
+	for _, acct := range list {
+		profiles = append(profiles, cfg.profile(acct, true, byAccount[acct.UID]))
 	}
 	c.JSON(200, gin.H{"total": total, "items": profiles})
 }
@@ -220,7 +247,12 @@ func (s *Service) update(c *gin.Context) {
 		problem(c, err)
 		return
 	}
-	c.JSON(200, s.active.Load().profile(a, true))
+	links, err := accountLinks(s.db.WithContext(c.Request.Context()), uid)
+	if err != nil {
+		problem(c, err)
+		return
+	}
+	c.JSON(200, s.active.Load().profile(a, true, links))
 }
 func (s *Service) history(c *gin.Context) {
 	var list []Event

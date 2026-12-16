@@ -32,7 +32,10 @@ const actions: Record<string, string> = {
   grant: '手动授权',
   revoke: '取消手动授权',
   reset: '用户重置',
-  admin_reset: '重置地址',
+  link_create: '新增链接',
+  link_reset: '重置链接',
+  link_delete: '删除链接',
+  admin_reset: '重置全部链接',
   limit: '设置限流',
   auth: '鉴权',
 }
@@ -41,7 +44,7 @@ const prompts: Record<string, string> = {
   unblock: '恢复后，符合开通条件的账户可以继续使用加速服务。',
   grant: '授权后，此账户无需满足累计消费条件即可使用加速服务。已停用的账户仍需手动恢复。',
   revoke: '取消授权后，系统将按账户累计消费判断开通资格。未达到开通条件的账户将无法使用加速地址。',
-  admin_reset: '原地址将立即失效。请通知用户更新所有客户端的 Base URL。',
+  admin_reset: '所有旧链接将立即失效，并生成一条随机链接。用户需重新登录并更新各客户端的 Base URL。',
 }
 type LogRow = {
   id: number
@@ -374,7 +377,13 @@ export default function Admin({ cfg }: { cfg: Config }) {
             </DialogTitle>
             <DialogContent>
               <div className="manage">
-                {!action && selected.base_url && <code>{selected.base_url}</code>}
+                {!action &&
+                  selected.links.map((link) => (
+                    <code key={link.route}>
+                      {link.active ? '' : '已暂停 · '}
+                      {link.base_url}
+                    </code>
+                  ))}
                 {action ? (
                   <>
                     {prompts[action] && <p>{prompts[action]}</p>}
@@ -392,7 +401,7 @@ export default function Admin({ cfg }: { cfg: Config }) {
                     selected.blocked ? 'unblock' : 'block',
                     selected.granted ? 'revoke' : 'grant',
                     'limit',
-                    ...(selected.base_url ? ['admin_reset'] : []),
+                    ...(selected.links.length ? ['admin_reset'] : []),
                   ].map((a) => (
                     <Button variant="outlined" key={a} onClick={() => setAction(a)}>
                       {actions[a]}

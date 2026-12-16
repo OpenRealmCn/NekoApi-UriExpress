@@ -2,7 +2,23 @@ export type Tier = {
   minimum: number
   rpm: number
   daily_limit: number
+  link_limit: number
+  custom_limit: number
 }
+export type ForwardRule = {
+  path: '/v1' | '/v2' | '/api'
+  enabled: boolean
+  rpm: number
+  daily_limit: number
+}
+export type AccessLink = {
+  route: string
+  base_url: string
+  custom: boolean
+  active: boolean
+  next_reset: string | null
+}
+export type Activation = { model: string; challenge: string }
 export type Branding = {
   name: string
   logo: string
@@ -21,6 +37,7 @@ export type Config = {
   branding: Branding
   revision: number
   tiers: Tier[]
+  forwarding: ForwardRule[]
   minimum: number
   unit: number
   public_url: string
@@ -41,6 +58,7 @@ export type Settings = {
   timeout_ms: number
   retention: number
   tiers: Tier[]
+  forwarding: ForwardRule[]
 }
 export type SettingsInfo = {
   trusted_upstreams: Pick<Settings, 'newapi_url' | 'accelerated_url'>[]
@@ -55,6 +73,8 @@ export type Profile = {
   used: number | null
   eligible: boolean
   base_url: string
+  links: AccessLink[]
+  path_usage?: (ForwardRule & { minute_used: number; daily_used: number })[]
   granted: boolean
   blocked: boolean
   rpm: number | null
@@ -78,6 +98,7 @@ export class Failure extends Error {
   constructor(
     public status: number,
     message: string,
+    public activation?: Activation,
   ) {
     super(message)
   }
@@ -93,7 +114,8 @@ export async function api<T>(path: string, data?: unknown): Promise<T> {
   })
   if (response.status === 204) return undefined as T
   const json = await response.json().catch(() => null)
-  if (!response.ok || !json) throw new Failure(response.status, json?.message || '服务暂时不可用，请稍后重试')
+  if (!response.ok || !json)
+    throw new Failure(response.status, json?.message || '服务暂时不可用，请稍后重试', json?.activation)
   return json
 }
 export const money = (n: number) => '$' + n.toLocaleString('en-US', { maximumFractionDigits: 6 })

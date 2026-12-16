@@ -41,7 +41,7 @@ func New(db *gorm.DB, cache *redis.Client, c Config, gateway, secret, username, 
 	if len(gateway) < 32 || len(secret) < 32 || gateway == secret {
 		return nil, errors.New("use separate GATEWAY_SECRET and HMAC_SECRET (32+ characters)")
 	}
-	if err := db.AutoMigrate(&Account{}, &Admin{}, &Event{}, &SettingsRow{}); err != nil {
+	if err := db.AutoMigrate(&Account{}, &Link{}, &Admin{}, &Event{}, &SettingsRow{}); err != nil {
 		return nil, err
 	}
 	var count int64
@@ -61,6 +61,13 @@ func New(db *gorm.DB, cache *redis.Client, c Config, gateway, secret, username, 
 	s := &Service{cfg: c, db: db, cache: cache, gateway: gateway, secret: secret, events: make(chan Event, 2048),
 		passwords: make(chan struct{}, 2), lookups: make(chan struct{}, 32), streams: make(chan struct{}, 512)}
 	if err := s.loadSettings(); err != nil {
+		return nil, err
+	}
+	// Older deployments stored the only address on accounts. Keep it as
+	// the first-link pointer and import it without changing the public URL.
+	if err := db.Exec(`INSERT INTO links (uid, route, reset_at)
+		SELECT a.uid, a.route, a.reset_at FROM accounts a
+		LEFT JOIN links l ON l.uid = a.uid WHERE a.route IS NOT NULL AND l.id IS NULL`).Error; err != nil {
 		return nil, err
 	}
 	return s, nil

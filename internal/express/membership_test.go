@@ -39,7 +39,7 @@ func TestMembershipAndSharedWindows(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 12 {
 		wg.Go(func() {
-			retry, err := s.consume(t.Context(), a, m, now)
+			retry, err := s.consume(t.Context(), a, m, now, cfg.rules()[0])
 			if err != nil {
 				t.Error(err)
 			} else if retry == 0 {
@@ -69,16 +69,53 @@ func TestMembershipAndSharedWindows(t *testing.T) {
 		t.Fatalf("allowance incorrectly reset: %+v", m)
 	}
 	for _, want := range []int{0, 40} {
-		if retry, err := s.consume(t.Context(), a, m, now); err != nil || retry != want {
+		if retry, err := s.consume(t.Context(), a, m, now, cfg.rules()[0]); err != nil || retry != want {
 			t.Fatalf("daily limit: got %d want %d, %v", retry, want, err)
 		}
 	}
 	now = now.Add(40 * time.Second)
-	if retry, err := s.consume(t.Context(), a, a.membership(cfg, now), now); err != nil || retry != 0 {
+	if retry, err := s.consume(t.Context(), a, a.membership(cfg, now), now, cfg.rules()[0]); err != nil || retry != 0 {
 		t.Fatalf("midnight: %d %v", retry, err)
 	}
 	if err := s.db.First(&a, a.UID).Error; err != nil || a.DayCount != 1 || a.MinuteCount != 1 {
 		t.Fatalf("midnight counters: %+v, %v", a, err)
+	}
+}
+
+func TestPathAndAccountLimitsShareOneCharge(t *testing.T) {
+	s, _ := fixture(t)
+	cfg := s.cfg
+	cfg.Minimum, cfg.RPM, cfg.DailyLimit = 0, 2, 3
+	s.activate(cfg, SettingsRow{Revision: 1})
+	a, err := s.change(t.Context(), Identity{UID: 41}, "bind", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 14, 15, 57, 30, 0, time.UTC)
+	v1 := ForwardRule{Path: "/v1", Enabled: true, RPM: 1, Daily: 2}
+	v2 := ForwardRule{Path: "/v2", Enabled: true, Daily: 1}
+	api := ForwardRule{Path: "/api", Enabled: true}
+	call := func(rule ForwardRule, want int) {
+		t.Helper()
+		if got, err := s.consume(t.Context(), a, a.membership(cfg, now), now, rule); err != nil || got != want {
+			t.Fatalf("%s: retry %d, want %d: %v", rule.Path, got, want, err)
+		}
+	}
+	call(v1, 0)
+	call(v1, 30) // path RPM, still one slot for another path
+	call(v2, 0)
+	call(api, 30) // account RPM
+	now = now.Add(time.Minute)
+	call(v2, 90) // path daily limit survived minute rollover
+	call(v1, 0)
+	call(api, 90) // account daily limit
+	if err := s.db.First(&a, 41).Error; err != nil || a.DayCount != 3 || a.V1Day != 2 || a.V2Day != 1 || a.APIDay != 0 || a.V2Minute != 0 {
+		t.Fatalf("rejected calls charged or minute counts carried over: %+v, %v", a, err)
+	}
+	now = now.Add(90 * time.Second)
+	call(v2, 0)
+	if err := s.db.First(&a, 41).Error; err != nil || a.DayCount != 1 || a.V1Day != 0 || a.V2Day != 1 {
+		t.Fatal("path counters did not reset at midnight", err)
 	}
 }
 
