@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -27,15 +29,33 @@ func TestNginxRelay(t *testing.T) {
 	s.cfg.GatewayOnly = true
 	app := httptest.NewServer(h)
 	defer app.Close()
+	var publicHits atomic.Int32
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/status" && r.Header.Get("Authorization") == "" {
+			for _, header := range []string{"Cookie", "X-Api-Key", "New-Api-User", "X-UriExpress-Peer", "X-Gateway-Secret"} {
+				if r.Header.Get(header) != "" {
+					t.Errorf("public request included %s", header)
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"success":true,"visit":%d}`, publicHits.Add(1))
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer sk-userAAAA" || r.Header.Get("Cookie") != "" ||
 			r.Header.Get("X-UriExpress-Peer") != "" || r.Header.Get("X-Gateway-Secret") != "" {
 			w.WriteHeader(403)
 			return
 		}
 		switch r.URL.Path {
-		case "/v2/models", "/api/usage/token/test", "/api", "/api/":
+		case "/v2/models", "/api/usage/token/test", "/api", "/api/", "/v1/dashboard/billing/subscription", "/v1/dashboard/billing/usage":
 			fmt.Fprint(w, r.URL.RequestURI())
+		case "/api/status":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"success":true}`)
+		case "/api/user/self":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(401)
+			fmt.Fprint(w, `{"message":"upstream permission required"}`)
 		case "/v1/chat/completions":
 			if n, err := io.Copy(io.Discard, r.Body); err != nil || n != 8192 {
 				w.WriteHeader(400)
@@ -175,6 +195,15 @@ http {
 	request("/myapp/v1/models", "", auth, 200)
 	request("/myapp//v1/models", "", auth, 200)
 	request("/myapp/v1//models", "", auth, 404)
+	request("/myapp/status", "", auth, 404)
+	for _, path := range []string{"/myapp/api", rootPath + "/api/status"} {
+		headers, body := request(path, "", nil, 401)
+		mediaType, _, _ := mime.ParseMediaType(headers.Get("Content-Type"))
+		if mediaType != "application/json" || headers.Get("WWW-Authenticate") != `Bearer realm="UriExpress"` ||
+			!json.Valid([]byte(body)) || !strings.Contains(body, "Authorization: Bearer") {
+			t.Fatalf("missing relay key instructions: %s %s", headers, body)
+		}
+	}
 	for _, path := range []string{"/v2/models", "/api/usage/token/test?limit=3"} {
 		_, body := request("/myapp"+path, "", auth, 200)
 		if body != path {
@@ -185,6 +214,38 @@ http {
 	if limitedAPI.Get("Retry-After") == "" {
 		t.Fatal("missing shared path retry interval")
 	}
+	// The regular /api quota has been spent. Balance queries still require a
+	// valid owner key, and share the IP budget with keyless public reads.
+	multi.PublicEndpoints = PublicEndpoints{Enabled: true, Paths: []string{"/api/status"}, RPM: 6, CacheSeconds: 30, BalanceExempt: true}
+	s.activate(multi, SettingsRow{Revision: 20})
+	request("/myapp/api/usage/token/", "", nil, 401)
+	request("/myapp/api/notice", "", nil, 401)
+	request("/myapp/api/status/test", "", nil, 401)
+	request("/myapp/api/status", "{}", nil, 401)
+	request("/myapp/api/status", "", http.Header{"Authorization": {"Bearer bad"}}, 401)
+	request("/myapp/api/status", "", auth, 429)
+	request("/myapp/api/usage/token/", "{}", auth, 429)
+	readHeaders := http.Header{"Cookie": {"fixture=private"}, "New-Api-User": {"41"}}
+	firstRead, cached := request("/myapp/api/status", "", readHeaders, 200)
+	if firstRead.Get("Cache-Control") != "no-store" || !strings.Contains(cached, `"visit":1`) {
+		t.Fatalf("unexpected public response: %s", cached)
+	}
+	if _, body := request(prefix+"api/status", "", nil, 200); body != cached || publicHits.Load() != 1 {
+		t.Fatal("public cache not shared across active links")
+	}
+	for _, path := range []string{"/api/usage/token", "/api/usage/token/", "/dashboard/billing/subscription", "/v1/dashboard/billing/usage"} {
+		_, body := request("/myapp"+path, "", auth, 200)
+		if strings.Contains(path, "token") && !strings.Contains(body, `"user_quota"`) {
+			t.Fatal("missing authenticated balance")
+		}
+	}
+	limitedRead, _ := request("/myapp/api/status", "", http.Header{"X-Real-IP": {"203.0.113.12"}}, 429)
+	if limitedRead.Get("Retry-After") == "" || publicHits.Load() != 1 {
+		t.Fatal("missing IP limit on a public cache hit")
+	}
+	multi.PublicEndpoints = s.cfg.PublicEndpoints
+	s.activate(multi, SettingsRow{Revision: 21})
+	request("/myapp/api/status", "", nil, 401)
 	stream, body := request(base+"/chat/completions", strings.Repeat(" ", 8192), auth, 200)
 	if stream.Get("Content-Type") != "text/event-stream" || body != "data: fixture\n\n" || stream.Get("Content-Disposition") != "" {
 		t.Fatal("stream was altered or forced to download")
@@ -205,6 +266,12 @@ http {
 	s.activate(multi, SettingsRow{Revision: 4})
 	request("/myapp/models", "", auth, 404)
 	request("/myapp/api/usage/token/test", "", auth, 200)
+	if _, body = request(rootPath+"/api/status", "", auth, 200); body != `{"success":true}` {
+		t.Fatalf("unexpected status response: %s", body)
+	}
+	if _, body = request("/myapp/api/user/self", "", auth, 401); body != `{"message":"upstream permission required"}` {
+		t.Fatalf("upstream authorization failure was replaced: %s", body)
+	}
 	for _, path := range []string{"/api", "/api/"} {
 		if _, body = request("/myapp"+path, "", auth, 200); body != path {
 			t.Fatalf("API root not preserved: %q", body)

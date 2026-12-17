@@ -28,14 +28,14 @@ func upstream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	switch r.URL.Path {
 	case "/api/usage/token/":
-		quota := `,"user_quota":{"total_used":50000000}`
+		quota := `,"user_quota":{"total_used":50000000,"total_available":126250000}`
 		if key == "sk-limitedA" {
-			quota = ""
+			quota = `,"unlimited_quota":true`
 		}
 		if key == "sk-userBBBB" {
-			quota = `,"user_quota":{"total_used":49999999}`
+			quota = `,"user_quota":{"total_used":49999999,"total_available":0}`
 		}
-		fmt.Fprintf(w, `{"code":true,"data":{"total_used":999999999%s}}`, quota)
+		fmt.Fprintf(w, `{"code":true,"data":{"total_used":999999999,"total_available":18750000%s}}`, quota)
 	case "/api/log/token":
 		if key == "sk-nologAAA" {
 			fmt.Fprint(w, `{"success":true,"data":[]}`)
@@ -143,9 +143,20 @@ func TestKeyFlow(t *testing.T) {
 	if other := me(limited); other.Base != base || other.Used != nil || other.Membership != nil {
 		t.Fatal("unexpected route or quota disclosure")
 	}
+	if b := me(limited).Balance; b == nil || !b.Unlimited || b.Account != nil {
+		t.Fatal("limited key disclosed account balance or lost its unlimited flag")
+	}
+	if b := me(a).Balance; b == nil || b.Unlimited || b.Token == nil || *b.Token != 18750000 ||
+		b.Account == nil || *b.Account != 126250000 || b.CheckedAt.IsZero() {
+		t.Fatal("another login changed the original key's balance")
+	}
 	call("/api/user/reset", "{}", limited, 403)
-	if me(login("sk-userBBBB")).Eligible {
+	other := me(login("sk-userBBBB"))
+	if other.Eligible {
 		t.Fatal("token usage mistaken for account usage")
+	}
+	if other.Balance == nil || other.Balance.Account == nil || *other.Balance.Account != 0 {
+		t.Fatal("zero balance should not be treated as missing permission")
 	}
 	models := httptest.NewRequest("GET", "/internal/auth", nil)
 	models.Header.Set("X-Gateway-Secret", s.gateway)

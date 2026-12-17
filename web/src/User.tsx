@@ -20,7 +20,7 @@ import Hide from '@mui/icons-material/VisibilityOffOutlined'
 import Key from '@mui/icons-material/KeyRounded'
 import Lock from '@mui/icons-material/LockOutlined'
 import Arrow from '@mui/icons-material/ArrowForwardRounded'
-import { api, Failure, money, type Activation, type Config, type Me } from './api'
+import { api, date, Failure, money, type Activation, type Config, type Me } from './api'
 import Links from './Links'
 import { MemberCard, TierTable } from './Membership'
 import Metrics from './Stats'
@@ -29,6 +29,8 @@ import Train from './Train'
 export function Docs({ cfg }: { cfg: Config }) {
   const paths = cfg.forwarding.filter((r) => r.enabled)
   const version = paths.find((r) => r.path === '/v1' || r.path === '/v2')?.path
+  const hasAPI = paths.some((r) => r.path === '/api')
+  const publicStatus = cfg.public_paths.includes('/api/status')
   return (
     <article className="page narrow">
       <h2>接入指南</h2>
@@ -44,24 +46,60 @@ export function Docs({ cfg }: { cfg: Config }) {
       <p>
         将复制的地址填入客户端的 Base URL，沿用原有的 API Key
         和模型名称。同一条链接可访问所有已开放的接口，客户端请求中的版本会自动保留。 当前开放：
-        {paths.map((r) => r.path).join('、')}。
+        <code>{paths.map((r) => r.path).join('、')}</code>。
       </p>
       <pre>{`${cfg.public_url}/myapp/`}</pre>
       <p>
-        示例中的 myapp 是专属前缀，请以控制台显示的地址为准。
-        {version && `如果客户端只追加 models 或 chat/completions 等常用接口名，网关会自动补上 ${version}。`}
+        示例中的 <code>myapp</code> 是专属前缀，请以控制台显示的地址为准。
+        {version && (
+          <>
+            如果客户端只追加 <code>models</code> 或 <code>chat/completions</code> 等常用接口名，
+            网关会自动补上 <code>{version}</code>。
+          </>
+        )}
       </p>
       <h3>3. 验证连接</h3>
-      {version ? (
+      <p>
+        将环境变量 <code>BASE_URL</code> 设为控制台复制的专属地址，<code>NEW_API_KEY</code> 设为同一账户的有效密钥。
+        收到 <code>401</code> 时，请检查客户端是否发送了 <code>Authorization</code> 请求头，以及密钥是否有效。
+      </p>
+      {version && (
         <>
-          <p>
-            在客户端刷新模型列表。也可以将环境变量 BASE_URL 和 NEW_API_KEY
-            分别设为控制台复制的地址和同一账户的密钥，再执行以下命令。返回模型列表即表示接入成功。
-          </p>
+          <p>在客户端刷新模型列表，或执行以下命令。返回模型列表即表示接入成功。</p>
           <pre>{`curl "\${BASE_URL%/}${version}/models" -H "Authorization: Bearer $NEW_API_KEY"`}</pre>
         </>
-      ) : (
-        <p>在已启用的路径下调用上游支持的接口，用 Authorization 请求头传递同一账户的 API 密钥。</p>
+      )}
+      {hasAPI && (
+        <>
+          <h3>查询站点状态</h3>
+          <p>
+            查询 New API 站点状态时，在专属地址后追加 <code>api/status</code>，例如 <code>/myapp/api/status</code>。
+            {publicStatus ? '此站点允许免密钥查询状态。' : '此站点要求使用同账户的密钥。'}
+          </p>
+          <pre>{`curl "\${BASE_URL%/}/api/status"${publicStatus ? '' : ' -H "Authorization: Bearer $NEW_API_KEY"'}`}</pre>
+          {!!cfg.public_paths.length && (
+            <p>
+              以下接口可通过有效链接发送免密钥的 GET 请求，按 IP 限流，不扣会员及路径次数：
+              <code>{cfg.public_paths.join('、')}</code>。提供密钥时按普通请求计数。
+            </p>
+          )}
+          <h3>查询余额</h3>
+          <p>
+            使用同账户密钥获取最新余额。<code>data.total_available</code> 是密钥剩余额度，
+            <code>data.unlimited_quota</code> 为真表示密钥不限额。仅当密钥有账户额度查询权限时，
+            才会返回账户余额 <code>data.user_quota.total_available</code>。
+            {cfg.balance_exempt ? '查询不扣会员和路径次数。' : '查询计入会员和路径次数。'}
+          </p>
+          <pre>{`curl "\${BASE_URL%/}/api/usage/token/" -H "Authorization: Bearer $NEW_API_KEY"`}</pre>
+          {(cfg.balance_exempt || cfg.public_paths.length > 0) && (
+            <p>
+              {cfg.balance_exempt && cfg.public_paths.length > 0
+                ? '免密钥查询与余额查询共用限额'
+                : cfg.balance_exempt ? '余额查询限额' : '免密钥查询限额'}
+              ：每个 IP 每分钟最多 {cfg.read_rpm_per_ip} 次。
+            </p>
+          )}
+        </>
       )}
       <h3>管理链接</h3>
       <p>
@@ -70,7 +108,7 @@ export function Docs({ cfg }: { cfg: Config }) {
       <h3>会员等级与请求上限</h3>
       <TierTable tiers={cfg.tiers} />
       <p>
-        等级按账户累计消费计算。每次通过鉴权计一次，流式请求和实时连接按建立连接的次数计算。
+        等级按账户累计消费计算。普通请求每次通过鉴权计一次，流式请求和实时连接按建立连接的次数计算。
         所有链接和密钥共享额度，按北京时间整分钟和每日零点重置。路径限额和账户总限额同时生效。超限时请按响应头
         Retry-After 指定的秒数等待后再试。
       </p>
@@ -78,9 +116,9 @@ export function Docs({ cfg }: { cfg: Config }) {
         <>
           <h3>流式响应与实时连接</h3>
           <p>
-            SSE 无需额外配置。使用 WebSocket 时，将地址中的 https:// 替换为 wss://，例如{' '}
-            {`wss://${new URL(cfg.public_url).host}/myapp${version}/realtime`}。通过 Authorization 请求头或
-            WebSocket 子协议传递密钥，任选其一。
+            SSE 无需额外配置。使用 WebSocket 时，将地址中的 <code>https://</code> 替换为 <code>wss://</code>，例如{' '}
+            <code>{`wss://${new URL(cfg.public_url).host}/myapp${version}/realtime`}</code>。通过{' '}
+            <code>Authorization</code> 请求头或 WebSocket 子协议传递密钥，任选其一。
           </p>
         </>
       )}
@@ -187,6 +225,27 @@ export function Dashboard({ cfg }: { cfg: Config }) {
               </Button>
             )}
           </Paper>
+          {p.balance && (
+            <Paper className="card balances" elevation={0}>
+              <div className="row">
+                <h3>余额概览</h3>
+                <Button size="small" href="/">重新验证并更新</Button>
+              </div>
+              <dl className="balance-values">
+                <div>
+                  <dt>密钥余额</dt>
+                  <dd>
+                    {p.balance.unlimited ? '不限额' : p.balance.token == null ? '暂不可用' : money(p.balance.token / cfg.unit)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>账户余额</dt>
+                  <dd>{p.balance.account == null ? (p.used == null ? '无查询权限' : '暂不可用') : money(p.balance.account / cfg.unit)}</dd>
+                </div>
+              </dl>
+              <p>余额更新于 {date(p.balance.checked_at)}。密钥额度与账户余额不可相加。</p>
+            </Paper>
+          )}
           {p.membership && (
             <MemberCard member={p.membership} cfg={cfg} used={p.used} override={p.rpm !== null} />
           )}
@@ -228,10 +287,12 @@ export function Home({ cfg }: { cfg: Config }) {
           <div className="kicker">
             <i />
             New API ·{' '}
-            {cfg.forwarding
-              .filter((r) => r.enabled)
-              .map((r) => r.path)
-              .join(' · ')}
+            <code>
+              {cfg.forwarding
+                .filter((r) => r.enabled)
+                .map((r) => r.path)
+                .join(' · ')}
+            </code>
           </div>
           <h1>
             API 访问<span>加速</span>

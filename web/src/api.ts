@@ -11,6 +11,13 @@ export type ForwardRule = {
   rpm: number
   daily_limit: number
 }
+export type PublicEndpoints = {
+  enabled: boolean
+  paths: string[]
+  rpm_per_ip: number
+  cache_seconds: number
+  balance_exempt: boolean
+}
 export type AccessLink = {
   route: string
   base_url: string
@@ -38,6 +45,9 @@ export type Config = {
   revision: number
   tiers: Tier[]
   forwarding: ForwardRule[]
+  public_paths: string[]
+  balance_exempt: boolean
+  read_rpm_per_ip: number
   minimum: number
   unit: number
   public_url: string
@@ -59,10 +69,12 @@ export type Settings = {
   retention: number
   tiers: Tier[]
   forwarding: ForwardRule[]
+  public_endpoints: PublicEndpoints
 }
 export type SettingsInfo = {
   trusted_upstreams: Pick<Settings, 'newapi_url' | 'accelerated_url'>[]
   internal_http_origin: string
+  public_catalog: { path: string; label: string }[]
   revision: number
   custom: boolean
   values: Settings
@@ -71,6 +83,7 @@ export type SettingsInfo = {
 export type Profile = {
   uid: number
   used: number | null
+  balance?: { token: number | null; unlimited: boolean; account?: number; checked_at: string }
   eligible: boolean
   base_url: string
   links: AccessLink[]

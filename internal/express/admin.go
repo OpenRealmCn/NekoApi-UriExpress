@@ -46,6 +46,7 @@ func settingsDiff(old, next Config) string {
 	add("proxies", !slices.Equal(old.Proxies, next.Proxies))
 	add("tiers", !slices.Equal(old.tiers(), next.tiers()))
 	add("forwarding", !slices.Equal(old.rules(), next.rules()))
+	add("public_endpoints", !old.PublicEndpoints.equal(next.PublicEndpoints))
 	add("unit", old.QuotaPerUnit != next.QuotaPerUnit)
 	add("branding", old.Branding != next.Branding)
 	add("session", old.SessionTTL != next.SessionTTL)

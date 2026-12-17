@@ -110,8 +110,8 @@ export default function Links({ cfg, profile: p, update, fail }: Props) {
         ?.filter((u) => u.rpm > 0 || u.daily_limit > 0)
         .map((usage) => (
           <p key={usage.path} className="link-usage">
-            {usage.path} 已用 · 本分钟 {usage.minute_used} / {limit(usage.rpm)}　今日 {usage.daily_used} /{' '}
-            {limit(usage.daily_limit)}
+            <code>{usage.path}</code> 已用 · 本分钟 {usage.minute_used} / {limit(usage.rpm)}　今日{' '}
+            {usage.daily_used} / {limit(usage.daily_limit)}
           </p>
         ))}
       {notice && (
@@ -126,7 +126,7 @@ export default function Links({ cfg, profile: p, update, fail }: Props) {
         return (
           <div className="link-item" key={link.route}>
             <div className="row">
-              <strong>{link.custom ? `/${link.route}` : `随机链接 ${i + 1}`}</strong>
+              <strong>{link.custom ? <code>/{link.route}</code> : `随机链接 ${i + 1}`}</strong>
               {!link.active && <span className="state">超出名额 · 已暂停</span>}
             </div>
             <div className="copybox">
@@ -200,6 +200,7 @@ export default function Links({ cfg, profile: p, update, fail }: Props) {
               {named && (
                 <TextField
                   autoFocus
+                  className="prefix-field"
                   label="专属前缀"
                   placeholder="myapp"
                   autoComplete="off"

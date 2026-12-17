@@ -18,7 +18,8 @@ allow_local_http: false
 # 这里是域名（不含 /v1），两者不能相同。
 public_url: https://fast.example.com
 newapi_url: https://api.example.com
-# 现有的加速 Base URL，必须以 /v1 结尾。它与 newapi_url 应属于同一套 New API。
+# 与 newapi_url 属于同一套 New API。即使只开启 /api 或 /v2，这里也必须保留 /v1。
+# 例如 /myapp/api/... 会转发到上游的 /api/...，不会拼成 /v1/api/...。
 accelerated_url: https://upstream.example.com/v1
 # 一个专属前缀共用所有已开放路径。客户端自带版本时保留；常用模型接口省略版本时优先 /v1，其次 /v2。
 # 每条路径按账户单独计数，0 表示该项不限；同时受 VIP 总额度约束。
@@ -26,6 +27,22 @@ forwarding:
   - {path: /v1, enabled: true, rpm: 0, daily_limit: 0}
   - {path: /v2, enabled: false, rpm: 0, daily_limit: 0}
   - {path: /api, enabled: false, rpm: 0, daily_limit: 0}
+# 公开查询只适用于已开启的 /api 和有效专属链接。旧配置默认不开放匿名访问。
+public_endpoints:
+  enabled: false
+  rpm_per_ip: 60        # 公开查询与免扣次数的余额查询共享，1–1000000
+  cache_seconds: 30     # 只缓存无参数的公开查询，0 表示关闭，最长 3600 秒
+  balance_exempt: true  # 查余额仍验证同账户密钥，按 IP 限流，不计入 VIP 和路径次数
+  paths:
+    - /api/status
+    - /api/notice
+    - /api/about
+    - /api/home_page_content
+    - /api/user-agreement
+    - /api/privacy-policy
+    - /api/uptime/status
+    - /api/user/groups
+    - /api/pricing
 quota_per_unit: 500000
 minimum_usage: 100  # 账户累计消费，整数美元；设为 0 免门槛
 reset_cooldown: 24h

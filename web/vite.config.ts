@@ -8,7 +8,7 @@ export default defineConfig({
     {
       name: 'include-font-licenses',
       generateBundle() {
-        for (const name of ['noto-sans', 'noto-sans-sc']) {
+        for (const name of ['noto-sans', 'noto-sans-sc', 'jetbrains-mono']) {
           this.emitFile({
             type: 'asset',
             name: `${name}-license.txt`,

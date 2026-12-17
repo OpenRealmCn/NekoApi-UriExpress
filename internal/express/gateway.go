@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 var baseRE = regexp.MustCompile(`^/(` + routeID + `)(/(?:v1|v2))?/?$`)
@@ -52,13 +53,20 @@ func (s *Service) baseURLInfo(c *gin.Context) {
 	})
 }
 
+func queryCredential(q url.Values) bool {
+	for name := range q {
+		if strings.EqualFold(name, "key") || strings.EqualFold(name, "api_key") || strings.EqualFold(name, "access_token") {
+			return true
+		}
+	}
+	return false
+}
+
 // Derive exactly one credential, then rebuild the upstream headers and path.
 // Do not let a second auth mechanism silently override the verified bearer.
 func credentials(h http.Header, q url.Values) (string, string) {
-	for name := range q {
-		if strings.EqualFold(name, "key") || strings.EqualFold(name, "api_key") || strings.EqualFold(name, "access_token") {
-			return "", ""
-		}
+	if queryCredential(q) {
+		return "", ""
 	}
 	var keys, protocols []string
 	for _, v := range h.Values("Authorization") {
@@ -91,7 +99,39 @@ func credentials(h http.Header, q url.Values) (string, string) {
 	return keys[0], strings.Join(protocols, ", ")
 }
 
+func accountByLink(db *gorm.DB, route string) (Account, error) {
+	var a Account
+	err := db.Where("uid = (?)", db.Model(&Link{}).Select("uid").Where("route = ?", route)).First(&a).Error
+	return a, err
+}
+
+// Cached public responses are subject to the same suspension, membership
+// and custom-link limits as an authenticated request.
+func (cfg Config) activeMembership(db *gorm.DB, a Account, route string, now time.Time) (*Membership, error) {
+	m := a.membership(cfg, now)
+	if m == nil || a.Route == nil {
+		return nil, errDenied
+	}
+	if len(route) == 32 && *a.Route == route {
+		return m, nil
+	}
+	links, err := accountLinks(db, a.UID)
+	if err != nil {
+		return nil, err
+	}
+	for _, link := range cfg.linkViews(links, m) {
+		if link.Route == route && link.Active {
+			return m, nil
+		}
+	}
+	return nil, errDenied
+}
+
 func (cfg Config) relayPath(head, tail string) (ForwardRule, string, bool) {
+	if head == "dashboard" && (tail == "/billing/subscription" || tail == "/billing/usage") {
+		rule, ok := cfg.enabledRule("/v1")
+		return rule, "/dashboard" + tail, ok
+	}
 	if modelEndpointRE.MatchString(head) {
 		version := cfg.defaultPath()
 		if version == "/api" {
@@ -131,11 +171,23 @@ func (s *Service) authorize(c *gin.Context) {
 		c.Status(401)
 		return
 	}
+	// New API's canonical read-only usage endpoint includes the trailing
+	// slash. Resolve it here instead of forwarding a redirect to the client.
+	read := c.GetHeader("X-Original-Method") == http.MethodGet
+	if read && rule.Path == "/api" && endpoint == "/usage/token" {
+		endpoint += "/"
+	}
+	balance := read && ((rule.Path == "/api" && endpoint == "/usage/token/") ||
+		(rule.Path == "/v1" && (endpoint == "/dashboard/billing/subscription" || endpoint == "/dashboard/billing/usage")))
+	exempt := balance && cfg.PublicEndpoints.BalanceExempt
+	if exempt && !s.allowRead(c, cfg) {
+		return
+	}
 	ctx := c.Request.Context()
-	var a Account
 	start := time.Now()
 	db := s.db.WithContext(ctx)
-	if err = db.Where("uid = (?)", db.Model(&Link{}).Select("uid").Where("route = ?", m[1])).First(&a).Error; err != nil {
+	a, err := accountByLink(db, m[1])
+	if err != nil {
 		problem(c, err)
 		return
 	}
@@ -176,6 +228,19 @@ func (s *Service) authorize(c *gin.Context) {
 		problem(c, errStale)
 		return
 	}
+	// These requests skip the conditional quota write. Check the binding
+	// again in case the link was rotated or suspended during the lookup.
+	if exempt {
+		a, err = accountByLink(db, m[1])
+		if err != nil {
+			problem(c, err)
+			return
+		}
+		if a.UID != id.UID || a.Blocked {
+			c.Status(403)
+			return
+		}
+	}
 	// A cached key may have an older snapshot than another key of the same
 	// account. Only advance cumulative spend here; a fresh login reconciles it.
 	if id.Used != nil && (a.Used == nil || *id.Used > *a.Used) {
@@ -192,40 +257,22 @@ func (s *Service) authorize(c *gin.Context) {
 		}
 	}
 	now := time.Now()
-	membership := a.membership(cfg.Config, now)
-	if membership == nil || a.Route == nil {
-		c.Status(403)
-		return
-	}
-	// The original random first link always fits in the first slot. Other
-	// links must also fit the current tier's custom and total allowances.
-	if len(m[1]) != 32 || *a.Route != m[1] {
-		links, err := accountLinks(db, a.UID)
-		if err != nil {
-			problem(c, err)
-			return
-		}
-		active := false
-		for _, link := range cfg.linkViews(links, membership) {
-			if link.Route == m[1] {
-				active = link.Active
-				break
-			}
-		}
-		if !active {
-			c.Status(403)
-			return
-		}
-	}
-	retry, err := s.consume(ctx, a, membership, now, rule)
+	membership, err := cfg.activeMembership(db, a, m[1], now)
 	if err != nil {
 		problem(c, err)
 		return
 	}
-	if retry > 0 {
-		c.Header("Retry-After", strconv.Itoa(retry))
-		c.Status(429)
-		return
+	if !exempt {
+		retry, err := s.consume(ctx, a, membership, now, rule)
+		if err != nil {
+			problem(c, err)
+			return
+		}
+		if retry > 0 {
+			c.Header("Retry-After", strconv.Itoa(retry))
+			c.Status(429)
+			return
+		}
 	}
 	path := rule.Path + endpoint
 	if tail := q.Encode(); tail != "" {

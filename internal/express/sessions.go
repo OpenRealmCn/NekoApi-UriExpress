@@ -15,11 +15,12 @@ import (
 )
 
 type session struct {
-	UID      int64  `json:"uid"`
-	CanRead  bool   `json:"quota"`
-	Version  uint64 `json:"version"`
-	ProofKey string `json:"proof_key,omitempty"`
-	Proof    string `json:"proof,omitempty"`
+	UID      int64    `json:"uid"`
+	CanRead  bool     `json:"quota"`
+	Version  uint64   `json:"version"`
+	ProofKey string   `json:"proof_key,omitempty"`
+	Proof    string   `json:"proof,omitempty"`
+	Balance  *Balance `json:"balance,omitempty"`
 }
 
 func fail(c *gin.Context, status int, message string) {
@@ -214,7 +215,7 @@ func (s *Service) login(role string) gin.HandlerFunc {
 			problem(c, err)
 			return
 		}
-		s.startSession(c, role, session{UID: id.UID, CanRead: id.Used != nil, Version: a.SessionVersion,
+		s.startSession(c, role, session{UID: id.UID, CanRead: id.Used != nil, Version: a.SessionVersion, Balance: id.balance,
 			ProofKey: s.digest("proof:" + key), Proof: id.proof}, id.Expires)
 	}
 }

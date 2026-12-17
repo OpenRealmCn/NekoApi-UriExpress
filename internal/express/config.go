@@ -21,35 +21,37 @@ type UpstreamPair struct {
 }
 
 type Config struct {
-	AccountRealm   string         `yaml:"account_realm"`
-	Upstreams      []UpstreamPair `yaml:"trusted_upstreams"`
-	GatewayIngress []string       `yaml:"gateway_ingress"`
-	GatewayOnly    bool           `yaml:"-"`
-	LocalHTTP      bool           `yaml:"allow_local_http"`
-	Branding       Branding       `yaml:"branding"`
-	InternalOrigin string         `yaml:"internal_http_origin"`
-	PublicURL      string         `yaml:"public_url"`
-	NewAPIURL      string         `yaml:"newapi_url"`
-	AcceleratedURL string         `yaml:"accelerated_url"`
-	QuotaPerUnit   int64          `yaml:"quota_per_unit"`
-	Minimum        int64          `yaml:"minimum_usage"`
-	ResetCooldown  time.Duration  `yaml:"reset_cooldown"`
-	SessionTTL     time.Duration  `yaml:"session_ttl"`
-	IdentityTTL    time.Duration  `yaml:"identity_ttl"`
-	Timeout        time.Duration  `yaml:"newapi_timeout"`
-	RPM            int            `yaml:"requests_per_minute"`
-	DailyLimit     int64          `yaml:"daily_request_limit"`
-	LinkLimit      int            `yaml:"link_limit"`
-	CustomLimit    int            `yaml:"custom_limit"`
-	Forwarding     []ForwardRule  `yaml:"forwarding"`
-	HigherTiers    []Tier         `yaml:"vip_tiers"`
-	Retention      int            `yaml:"log_retention_days"`
-	SecureCookies  bool           `yaml:"secure_cookies"`
-	Proxies        []string       `yaml:"trusted_proxies"`
+	AccountRealm    string          `yaml:"account_realm"`
+	Upstreams       []UpstreamPair  `yaml:"trusted_upstreams"`
+	GatewayIngress  []string        `yaml:"gateway_ingress"`
+	GatewayOnly     bool            `yaml:"-"`
+	LocalHTTP       bool            `yaml:"allow_local_http"`
+	Branding        Branding        `yaml:"branding"`
+	InternalOrigin  string          `yaml:"internal_http_origin"`
+	PublicURL       string          `yaml:"public_url"`
+	NewAPIURL       string          `yaml:"newapi_url"`
+	AcceleratedURL  string          `yaml:"accelerated_url"`
+	QuotaPerUnit    int64           `yaml:"quota_per_unit"`
+	Minimum         int64           `yaml:"minimum_usage"`
+	ResetCooldown   time.Duration   `yaml:"reset_cooldown"`
+	SessionTTL      time.Duration   `yaml:"session_ttl"`
+	IdentityTTL     time.Duration   `yaml:"identity_ttl"`
+	Timeout         time.Duration   `yaml:"newapi_timeout"`
+	RPM             int             `yaml:"requests_per_minute"`
+	DailyLimit      int64           `yaml:"daily_request_limit"`
+	LinkLimit       int             `yaml:"link_limit"`
+	CustomLimit     int             `yaml:"custom_limit"`
+	Forwarding      []ForwardRule   `yaml:"forwarding"`
+	PublicEndpoints PublicEndpoints `yaml:"public_endpoints"`
+	HigherTiers     []Tier          `yaml:"vip_tiers"`
+	Retention       int             `yaml:"log_retention_days"`
+	SecureCookies   bool            `yaml:"secure_cookies"`
+	Proxies         []string        `yaml:"trusted_proxies"`
 }
 
 func LoadConfig(name string) (Config, error) {
-	c := Config{Minimum: -1, SecureCookies: true, Branding: Branding{Name: "UriExpress", Color: "#175cd3"}}
+	c := Config{Minimum: -1, SecureCookies: true, Branding: Branding{Name: "UriExpress", Color: "#175cd3"},
+		PublicEndpoints: defaultPublicEndpoints()}
 	f, err := os.Open(name)
 	if err != nil {
 		return c, err
@@ -186,6 +188,9 @@ func (c Config) validate() error {
 	}
 	if c.defaultPath() == "" {
 		return errors.New("请至少启用一条转发路径。")
+	}
+	if err := c.PublicEndpoints.validate(); err != nil {
+		return err
 	}
 	previous := int64(-1)
 	for i, tier := range c.tiers() {

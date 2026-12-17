@@ -60,6 +60,7 @@ func (s *Service) Handler(assets fs.FS) (http.Handler, error) {
 		c.Status(204)
 	})
 	r.GET("/internal/auth", s.authorize)
+	r.GET("/internal/public", s.publicRead)
 	for _, path := range []string{"", "/v1", "/v2"} {
 		for _, suffix := range []string{"", "/"} {
 			r.Match([]string{http.MethodGet, http.MethodHead}, "/:route"+path+suffix, s.baseURLInfo)
@@ -140,6 +141,7 @@ func (s *Service) me(c *gin.Context) {
 		return
 	}
 	profile := cfg.profile(a, v.CanRead, links)
+	profile.Balance = v.Balance
 	if !v.CanRead {
 		c.JSON(200, gin.H{"profile": profile, "stats": nil})
 		return

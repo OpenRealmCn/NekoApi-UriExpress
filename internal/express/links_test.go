@@ -38,6 +38,7 @@ func TestSharedPrefixLifecycle(t *testing.T) {
 		req := httptest.NewRequest("GET", "/internal/auth", nil)
 		req.Header.Set("X-Gateway-Secret", s.gateway)
 		req.Header.Set("X-Original-URI", path)
+		req.Header.Set("X-Original-Method", "GET")
 		req.Header.Set("Authorization", "Bearer "+key)
 		out := httptest.NewRecorder()
 		h.ServeHTTP(out, req)
@@ -64,6 +65,9 @@ func TestSharedPrefixLifecycle(t *testing.T) {
 	auth(first+"/v1/models", "sk-userAAAA", 429)
 	auth("/myapp/v2/models", "sk-userAAAA", 204)
 	auth("/myapp/api/user/self", "sk-userAAAA", 204)
+	auth("/myapp/api/usage/token/", "sk-userBBBB", 403)
+	auth("/myapp/api/usage/token/", "sk-userAAAA", 204)
+	auth("/myapp/v1/dashboard/billing/usage", "sk-limitedA", 204)
 	p = edit("reset", `{"route":"myapp","prefix":"renamed"}`, owner, 200)
 	if p.Membership.DailyUsed != 3 || p.PathUsage[0].DailyUsed != 1 || p.PathUsage[1].DailyUsed != 1 || p.PathUsage[2].DailyUsed != 1 {
 		t.Fatalf("unexpected accounting: %+v", p.PathUsage)

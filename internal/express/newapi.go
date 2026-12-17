@@ -22,11 +22,19 @@ var (
 )
 
 type Identity struct {
-	UID             int64  `json:"uid"`
-	Used            *int64 `json:"used,omitempty"`
-	Expires         int64  `json:"expires,omitempty"`
-	proof           string // only returned by a live lookup; never serialized in the identity cache
-	activationModel string // available only for an unused key with an empty log
+	UID             int64    `json:"uid"`
+	Used            *int64   `json:"used,omitempty"`
+	Expires         int64    `json:"expires,omitempty"`
+	proof           string   // only returned by a live lookup; never serialized in the identity cache
+	balance         *Balance // login snapshot, scoped to this key's session only
+	activationModel string   // available only for an unused key with an empty log
+}
+
+type Balance struct {
+	Token     *int64    `json:"token"`
+	Unlimited bool      `json:"unlimited"`
+	Account   *int64    `json:"account,omitempty"`
+	CheckedAt time.Time `json:"checked_at"`
 }
 
 type NewAPI struct {
@@ -81,9 +89,12 @@ func (n *NewAPI) Lookup(ctx context.Context, key string) (Identity, error) {
 		Data    *struct {
 			UserID    int64  `json:"user_id"`
 			TokenUsed *int64 `json:"total_used"`
+			Available *int64 `json:"total_available"`
+			Unlimited bool   `json:"unlimited_quota"`
 			Expires   int64  `json:"expires_at"`
 			UserQuota struct {
 				TotalUsed *int64 `json:"total_used"`
+				Available *int64 `json:"total_available"`
 			} `json:"user_quota"`
 		} `json:"data"`
 	}
@@ -94,6 +105,12 @@ func (n *NewAPI) Lookup(ctx context.Context, key string) (Identity, error) {
 		return id, errNewAPI
 	}
 	id = Identity{UID: usage.Data.UserID, Used: usage.Data.UserQuota.TotalUsed, Expires: usage.Data.Expires}
+	if usage.Data.Available != nil || usage.Data.Unlimited || usage.Data.UserQuota.Available != nil {
+		id.balance = &Balance{Token: usage.Data.Available, Unlimited: usage.Data.Unlimited, CheckedAt: time.Now().UTC()}
+		if id.Used != nil {
+			id.balance.Account = usage.Data.UserQuota.Available
+		}
+	}
 	if id.Expires > 0 && id.Expires <= time.Now().Unix() {
 		return Identity{}, errInvalid
 	}

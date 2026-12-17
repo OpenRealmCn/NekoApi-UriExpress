@@ -3,6 +3,12 @@ map $http_upgrade $uri_connection {
     websocket upgrade;
     '' '';
 }
+# Only keyless GETs can reach the public JSON handler. It rechecks the raw
+# path, active link, live settings and client IP even on a cache hit.
+map "$request_method:$uri:$http_authorization$http_x_api_key$http_x_goog_api_key$http_mj_api_secret$http_sec_websocket_protocol$http_upgrade" $public_read {
+    default 0;
+    "~^GET:/{{.Route}}(?:{{.PublicReads}}):$" 1;
+}
 map $upstream_http_content_type $relay_download {
     default attachment;
     "~*^(application/(json|[^; ]+\\+json|octet-stream)|text/(plain|event-stream)|image/(png|jpeg|webp|gif)|audio/[^; ]+|video/[^; ]+)([; ]|$)" $upstream_http_content_disposition;
@@ -59,11 +65,14 @@ server {
     }
     location ^~ /internal/ { return 404; }
     # Go checks the enabled paths and limits on each request, without a reload.
-    location ~ "^/{{.Route}}/(?:(?:v1|v2)/.|(?:api|{{.ModelEndpoints}})(?:/|$))" {
+    location ~ "^/{{.Route}}/(?:(?:v1|v2)/.|dashboard/billing/(?:subscription|usage)$|(?:api|{{.ModelEndpoints}})(?:/|$))" {
         client_max_body_size 128m;
         # nginx error entries include the original, unredacted request line.
         error_log /dev/null;
+        error_page 418 = /_public;
+        if ($public_read) { return 418; }
         if ($http_sec_fetch_dest ~* "^(document|frame|iframe|object|embed|script|worker|sharedworker|serviceworker)$") { return 403; }
+        set $relay_method $request_method;
         auth_request /_verify;
         auth_request_set $verdict $upstream_status;
         auth_request_set $retry_after $upstream_http_retry_after;
@@ -73,6 +82,9 @@ server {
         auth_request_set $relay_path $upstream_http_x_relay_uri;
         auth_request_set $relay_auth $upstream_http_x_relay_authorization;
         auth_request_set $relay_protocols $upstream_http_x_relay_protocols;
+        # Format local authentication failures only. Pass upstream errors through.
+        proxy_intercept_errors off;
+        error_page 401 = @relay_key_required;
         error_page 500 = @verify_error;
 
         proxy_pass $relay_target$relay_path;
@@ -116,6 +128,14 @@ server {
         proxy_send_timeout 3600s;
         add_header Cache-Control "no-store" always;
     }
+    location @relay_key_required {
+        error_log /dev/null;
+        default_type application/json;
+        add_header WWW-Authenticate 'Bearer realm="UriExpress"' always;
+        add_header Cache-Control "no-store" always;
+        add_header X-Content-Type-Options nosniff always;
+        return 401 '{"error":{"type":"authentication_error","code":"invalid_api_key","message":"缺少有效的 API 密钥。请使用专属链接所属账户的密钥，设置请求头 Authorization: Bearer <API_KEY>。"}}';
+    }
     location @verify_error {
         error_log /dev/null;
         add_header Retry-After $retry_after always;
@@ -124,6 +144,19 @@ server {
         if ($verdict = 404) { return 404; }
         if ($verdict = 400) { return 400; }
         return 503;
+    }
+    location = /_public {
+        internal;
+        error_log /dev/null;
+        proxy_pass http://uri_app/internal/public;
+        proxy_pass_request_body off;
+        proxy_pass_request_headers off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Original-URI $request_uri;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Gateway-Secret "{{.Secret}}";
+        proxy_set_header X-UriExpress-Peer "{{.Peer}}";
+        proxy_cache off;
     }
     location = /_verify {
         internal;
@@ -135,6 +168,8 @@ server {
         proxy_pass_request_headers off;
         proxy_set_header Content-Length "";
         proxy_set_header X-Original-URI $request_uri;
+        proxy_set_header X-Original-Method $relay_method;
+        proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Gateway-Secret "{{.Secret}}";
         proxy_set_header Authorization $http_authorization;
         proxy_set_header X-Api-Key $http_x_api_key;

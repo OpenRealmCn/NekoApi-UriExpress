@@ -52,5 +52,12 @@ func RenderGateway(w io.Writer, c Config, secret string) error {
 	if err != nil {
 		return err
 	}
-	return t.Execute(w, map[string]any{"Secret": secret, "Peer": peerToken(secret), "Ingress": ingress, "Hostname": host, "Port": port, "Route": routeID, "ModelEndpoints": modelEndpoints})
+	var candidates []string
+	for _, item := range publicCatalog {
+		candidates = append(candidates, regexp.QuoteMeta(item.Path))
+	}
+	return t.Execute(w, map[string]any{
+		"Secret": secret, "Peer": peerToken(secret), "Ingress": ingress, "Hostname": host, "Port": port,
+		"Route": routeID, "ModelEndpoints": modelEndpoints, "PublicReads": strings.Join(candidates, "|"),
+	})
 }

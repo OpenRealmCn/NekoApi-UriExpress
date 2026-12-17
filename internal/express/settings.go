@@ -29,30 +29,32 @@ type SettingsRow struct {
 }
 
 type settings struct {
-	Branding       *Branding     `json:"branding"`
-	PublicURL      string        `json:"public_url"`
-	NewAPIURL      string        `json:"newapi_url"`
-	AcceleratedURL string        `json:"accelerated_url"`
-	Unit           int64         `json:"unit"`
-	Cooldown       int64         `json:"cooldown_seconds"`
-	Session        int64         `json:"session_seconds"`
-	Identity       int64         `json:"cache_seconds"`
-	Timeout        int64         `json:"timeout_ms"`
-	Retention      int           `json:"retention"`
-	Tiers          []Tier        `json:"tiers"`
-	Forwarding     []ForwardRule `json:"forwarding"`
-	SecureCookies  *bool         `json:"secure_cookies"`
-	Proxies        []string      `json:"trusted_proxies"`
+	Branding        *Branding        `json:"branding"`
+	PublicURL       string           `json:"public_url"`
+	NewAPIURL       string           `json:"newapi_url"`
+	AcceleratedURL  string           `json:"accelerated_url"`
+	Unit            int64            `json:"unit"`
+	Cooldown        int64            `json:"cooldown_seconds"`
+	Session         int64            `json:"session_seconds"`
+	Identity        int64            `json:"cache_seconds"`
+	Timeout         int64            `json:"timeout_ms"`
+	Retention       int              `json:"retention"`
+	Tiers           []Tier           `json:"tiers"`
+	Forwarding      []ForwardRule    `json:"forwarding"`
+	PublicEndpoints *PublicEndpoints `json:"public_endpoints"`
+	SecureCookies   *bool            `json:"secure_cookies"`
+	Proxies         []string         `json:"trusted_proxies"`
 }
 
 func (c Config) settings() settings {
+	c.PublicEndpoints.Paths = append([]string{}, c.PublicEndpoints.Paths...)
 	return settings{
 		Branding:  &c.Branding,
 		PublicURL: c.PublicURL, NewAPIURL: c.NewAPIURL, AcceleratedURL: c.AcceleratedURL,
 		Unit: c.QuotaPerUnit, Cooldown: int64(c.ResetCooldown / time.Second),
 		Session: int64(c.SessionTTL / time.Second), Identity: int64(c.IdentityTTL / time.Second),
 		Timeout: c.Timeout.Milliseconds(), Retention: c.Retention, Tiers: c.tiers(),
-		Forwarding:    c.rules(),
+		Forwarding: c.rules(), PublicEndpoints: &c.PublicEndpoints,
 		SecureCookies: &c.SecureCookies, Proxies: append([]string{}, c.Proxies...),
 	}
 }
@@ -92,6 +94,9 @@ func (v settings) apply(c Config) (Config, error) {
 	c.LinkLimit, c.CustomLimit = base.LinkLimit, base.CustomLimit
 	if v.Forwarding != nil {
 		c.Forwarding = v.Forwarding
+	}
+	if v.PublicEndpoints != nil {
+		c.PublicEndpoints = *v.PublicEndpoints
 	}
 	if err := c.validate(); err != nil {
 		return c, err
@@ -192,6 +197,9 @@ func (cfg *liveConfig) public() gin.H {
 		"revision": cfg.revision, "minimum": cfg.Minimum, "unit": cfg.QuotaPerUnit,
 		"public_url": cfg.PublicURL, "cooldown_hours": cfg.ResetCooldown.Hours(),
 		"session_minutes": int(cfg.SessionTTL.Minutes()), "tiers": cfg.tiers(), "forwarding": cfg.rules(),
+		"public_paths":    cfg.publicPaths(),
+		"balance_exempt":  cfg.PublicEndpoints.BalanceExempt,
+		"read_rpm_per_ip": cfg.PublicEndpoints.RPM,
 	}
 }
 
@@ -201,6 +209,7 @@ func (s *Service) adminSettings(c *gin.Context) {
 		"revision": cfg.revision, "custom": cfg.custom, "values": cfg.settings(),
 		"defaults": s.cfg.settings(), "internal_http_origin": s.cfg.InternalOrigin,
 		"trusted_upstreams": s.cfg.pairs(),
+		"public_catalog":    publicCatalog,
 	})
 }
 
@@ -236,6 +245,9 @@ func (s *Service) saveSettings(c *gin.Context) {
 		if in.Values.Forwarding == nil {
 			in.Values.Forwarding = prev.rules()
 		}
+		if in.Values.PublicEndpoints == nil {
+			in.Values.PublicEndpoints = &prev.PublicEndpoints
+		}
 		var err error
 		if next, err = in.Values.apply(next); err != nil {
 			fail(c, 400, err.Error())
@@ -251,7 +263,8 @@ func (s *Service) saveSettings(c *gin.Context) {
 	ctx := c.Request.Context()
 	uid := c.MustGet("session").(session).UID
 	if next.PublicURL != prev.PublicURL || next.NewAPIURL != prev.NewAPIURL || next.AcceleratedURL != prev.AcceleratedURL ||
-		next.SecureCookies != prev.SecureCookies || !slices.Equal(next.Proxies, prev.Proxies) || !slices.Equal(next.rules(), prev.rules()) {
+		next.SecureCookies != prev.SecureCookies || !slices.Equal(next.Proxies, prev.Proxies) || !slices.Equal(next.rules(), prev.rules()) ||
+		!next.PublicEndpoints.equal(prev.PublicEndpoints) {
 		limited, err := s.over(ctx, "settings:"+prev.clientIP(c), 5)
 		if err != nil {
 			problem(c, err)
