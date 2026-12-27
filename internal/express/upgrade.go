@@ -11,7 +11,7 @@ import (
 func (s *Service) activeSubscription(ctx context.Context, uid int64, now time.Time) (*Entitlement, error) {
 	var list []Entitlement
 	if err := s.db.WithContext(ctx).Where("uid = ? AND kind = ? AND revoked = ? AND superseded = ?", uid, productSubscription, false, false).
-		Order("rank DESC, id DESC").Find(&list).Error; err != nil {
+		Order("tier_rank DESC, id DESC").Find(&list).Error; err != nil {
 		return nil, err
 	}
 	for i := range list {

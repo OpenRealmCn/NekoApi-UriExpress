@@ -374,7 +374,7 @@ func (s *Service) saveProduct(c *gin.Context) {
 	} else {
 		if err := s.db.WithContext(ctx).Model(&Product{}).Where("id = ?", in.ID).Select(
 			"kind", "name", "description", "badge", "highlight", "enabled", "sort", "price_cents", "currency",
-			"validity_days", "traffic_bytes", "extra_daily", "extra_total", "boost_rpm", "boost_links", "boost_custom", "vip_discount", "rank",
+			"validity_days", "traffic_bytes", "extra_daily", "extra_total", "boost_rpm", "boost_links", "boost_custom", "vip_discount", "tier_rank",
 		).Updates(in).Error; err != nil {
 			problem(c, err)
 			return

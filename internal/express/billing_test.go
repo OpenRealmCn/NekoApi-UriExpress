@@ -140,6 +140,27 @@ func TestQuotaStackingAndByteDeduction(t *testing.T) {
 	}
 }
 
+func TestAdminChannelSecretAcceptedAndMasked(t *testing.T) {
+	s, h := fixture(t)
+	admin := postJSON(t, h, "/api/admin/login", map[string]string{"username": "admin", "password": "password-test"}, nil, 204).Result().Cookies()[0]
+	out := postJSON(t, h, "/api/admin/billing/channels", map[string]any{
+		"name": "本地", "api_base": "http://127.0.0.1:18081", "pid": "1001", "secret": "local-secret", "method": "alipay", "enabled": true,
+	}, admin, 200)
+	if bytes.Contains(out.Body.Bytes(), []byte("local-secret")) {
+		t.Fatal("channel secret leaked in admin response")
+	}
+	var list struct {
+		Items []PayChannel `json:"items"`
+	}
+	if err := json.Unmarshal(out.Body.Bytes(), &list); err != nil || len(list.Items) != 1 || !list.Items[0].SecretSet || list.Items[0].Secret != "" {
+		t.Fatalf("channel secret was not stored and masked: %+v %v", list, err)
+	}
+	var saved PayChannel
+	if err := s.db.First(&saved).Error; err != nil || saved.Secret != "local-secret" {
+		t.Fatal("channel secret was not persisted", err)
+	}
+}
+
 func TestEPaySignatureAndIdempotentFulfillment(t *testing.T) {
 	values := url.Values{}
 	values.Set("pid", "1001")

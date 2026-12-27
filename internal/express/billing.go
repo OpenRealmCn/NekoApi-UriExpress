@@ -41,7 +41,7 @@ type Product struct {
 	BoostRPM     int       `json:"boost_rpm"`
 	BoostLinks   int       `json:"boost_links"`
 	BoostCustom  int       `json:"boost_custom"`
-	Rank         int       `gorm:"not null;default:0;index" json:"rank"`
+	Rank         int       `gorm:"column:tier_rank;not null;default:0;index" json:"rank"`
 	VIPDiscount  bool      `gorm:"not null;default:true" json:"vip_discount"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
@@ -52,7 +52,7 @@ type PayChannel struct {
 	Name           string    `gorm:"size:64;not null" json:"name"`
 	APIBase        string    `gorm:"size:255;not null" json:"api_base"`
 	PID            string    `gorm:"size:64;not null" json:"pid"`
-	Secret         string    `gorm:"size:255;not null" json:"-"`
+	Secret         string    `gorm:"size:255;not null" json:"secret,omitempty"`
 	SecretSet      bool      `gorm:"-" json:"secret_set"`
 	Method         string    `gorm:"size:16;not null" json:"method"`
 	Icon           string    `gorm:"size:255" json:"icon"`
@@ -108,7 +108,7 @@ type Entitlement struct {
 	BoostRPM     int        `json:"boost_rpm"`
 	BoostLinks   int        `json:"boost_links"`
 	BoostCustom  int        `json:"boost_custom"`
-	Rank         int        `gorm:"not null;default:0" json:"rank"`
+	Rank         int        `gorm:"column:tier_rank;not null;default:0" json:"rank"`
 	PaidAmount   int64      `gorm:"not null;default:0" json:"paid_amount"`
 	PeriodDays   int        `json:"period_days"`
 	Superseded   bool       `gorm:"not null;default:false;index" json:"superseded"`
