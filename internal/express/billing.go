@@ -185,6 +185,7 @@ var (
 	errPayAmount   = errors.New("支付金额与订单不符。")
 	errPaySign     = errors.New("支付通知签名无效。")
 	errTraffic     = errors.New("加量流量已用尽。")
+	errUpgradeBusy = errors.New("已有进行中的升级订单，请完成支付或等待订单关闭。")
 )
 
 func migrateBilling(db *gorm.DB) error {

@@ -133,19 +133,6 @@ func (s *Service) createOrder(c *gin.Context) {
 		problem(c, err)
 		return
 	}
-	if quote.FromEntitlementID > 0 {
-		var pending int64
-		if err := s.db.WithContext(ctx).Model(&PayOrder{}).
-			Where("from_entitlement_id = ? AND status IN ?", quote.FromEntitlementID, []string{orderPending, orderPaid}).
-			Count(&pending).Error; err != nil {
-			problem(c, err)
-			return
-		}
-		if pending > 0 {
-			fail(c, 409, "已有进行中的升级订单，请完成支付或等待订单关闭。")
-			return
-		}
-	}
 	order := PayOrder{
 		OutTradeNo: "UX" + now.UTC().Format("20060102150405") + token(8),
 		UID:        v.UID, ProductID: product.ID, ChannelID: channel.ID, Status: orderPending,
@@ -155,7 +142,31 @@ func (s *Service) createOrder(c *gin.Context) {
 		ProductKind: product.Kind, Snapshot: snapshotProduct(product),
 		ExpiresAt: now.Add(s.orderTTL(channel)),
 	}
-	if err := s.db.WithContext(ctx).Create(&order).Error; err != nil {
+	if err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if quote.FromEntitlementID > 0 {
+			from, err := lockEntitlement(tx, quote.FromEntitlementID)
+			if err != nil {
+				return err
+			}
+			if from.UID != v.UID || from.Superseded || from.Revoked || !from.live(now) {
+				return errPayProduct
+			}
+			var pending int64
+			if err := tx.Model(&PayOrder{}).
+				Where("from_entitlement_id = ? AND status IN ?", quote.FromEntitlementID, []string{orderPending, orderPaid}).
+				Count(&pending).Error; err != nil {
+				return err
+			}
+			if pending > 0 {
+				return errUpgradeBusy
+			}
+		}
+		return tx.Create(&order).Error
+	}); err != nil {
+		if errors.Is(err, errUpgradeBusy) {
+			fail(c, 409, err.Error())
+			return
+		}
 		problem(c, err)
 		return
 	}
