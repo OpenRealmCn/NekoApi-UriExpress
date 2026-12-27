@@ -187,6 +187,7 @@ export type PayOrder = {
   vip_discount_rate: number
   upgrade_credit: number
   from_entitlement_id: number
+  upgrade_fallback: boolean
   payable_amount: number
   currency: string
   product_name: string

@@ -107,13 +107,82 @@ func TestDuplicateUpgradeOrdersAndFulfillmentGuard(t *testing.T) {
 	if err := s.fulfillOrder(t.Context(), created.Order.OutTradeNo, "T1", created.Order.PayableAmount); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.fulfillOrder(t.Context(), "UXDUP", "T2", other.PayableAmount); err == nil {
-		t.Fatal("second upgrade fulfillment reused a superseded entitlement")
+	if err := s.fulfillOrder(t.Context(), "UXDUP", "T2", other.PayableAmount); err != nil {
+		t.Fatal("second paid upgrade should fulfill as a standalone entitlement", err)
 	}
-	var n int64
-	s.db.Model(&Entitlement{}).Where("uid = ? AND superseded = ?", 41, false).Count(&n)
-	if n != 1 {
-		t.Fatalf("expected one live entitlement after upgrade, got %d", n)
+	var fallback PayOrder
+	if err := s.db.Where("out_trade_no = ?", "UXDUP").First(&fallback).Error; err != nil || fallback.Status != orderFulfilled || !fallback.UpgradeFallback {
+		t.Fatalf("late duplicate upgrade was not recorded as fallback: %+v %v", fallback, err)
+	}
+	var granted Entitlement
+	if err := s.db.Where("order_id = ?", fallback.ID).First(&granted).Error; err != nil || granted.TrafficUsed != 0 || granted.Superseded {
+		t.Fatalf("fallback grant deducted source usage: %+v %v", granted, err)
+	}
+}
+
+func TestLatePaidExpiredUpgradeFulfillsStandalone(t *testing.T) {
+	s, h, cookie := billingFixture(t)
+	now := time.Now()
+	exp := now.Add(20 * 24 * time.Hour)
+	plus := Entitlement{UID: 41, Kind: productSubscription, Name: "Plus", Rank: 1, PaidAmount: 3000, PeriodDays: 30,
+		StartsAt: now.Add(-10 * 24 * time.Hour), ExpiresAt: &exp, TrafficTotal: 500, TrafficUsed: 300, ExtraTotal: 50, TotalUsed: 40}
+	if err := s.db.Create(&plus).Error; err != nil {
+		t.Fatal(err)
+	}
+	pro := Product{Kind: productSubscription, Name: "Pro", Rank: 2, Enabled: true, PriceCents: 10000, Currency: "CNY", ValidityDays: 30, TrafficBytes: 1000, ExtraTotal: 100, VIPDiscount: true}
+	channel := PayChannel{Name: "pay", APIBase: "https://pay.example", PID: "1", Secret: "k", Method: "alipay", Enabled: true}
+	if err := s.db.Create(&pro).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Create(&channel).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	first := postJSON(t, h, "/api/user/orders", map[string]any{"product_id": pro.ID, "channel_id": channel.ID}, cookie, 200)
+	var orderA struct {
+		Order PayOrder `json:"order"`
+	}
+	if err := json.Unmarshal(first.Body.Bytes(), &orderA); err != nil || orderA.Order.FromEntitlementID != plus.ID {
+		t.Fatalf("upgrade order A: %s %v", first.Body, err)
+	}
+	if err := s.db.Model(&PayOrder{}).Where("id = ?", orderA.Order.ID).Updates(map[string]any{
+		"status": orderExpired, "expires_at": now.Add(-time.Minute),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	second := postJSON(t, h, "/api/user/orders", map[string]any{"product_id": pro.ID, "channel_id": channel.ID}, cookie, 200)
+	var orderB struct {
+		Order PayOrder `json:"order"`
+	}
+	if err := json.Unmarshal(second.Body.Bytes(), &orderB); err != nil || orderB.Order.FromEntitlementID != plus.ID {
+		t.Fatalf("upgrade order B after expiry: %s %v", second.Body, err)
+	}
+
+	if err := s.fulfillOrder(t.Context(), orderB.Order.OutTradeNo, "TB", orderB.Order.PayableAmount); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.fulfillOrder(t.Context(), orderA.Order.OutTradeNo, "TA", orderA.Order.PayableAmount); err != nil {
+		t.Fatal("late-paid expired upgrade stranded the payment", err)
+	}
+
+	var from Entitlement
+	if err := s.db.First(&from, plus.ID).Error; err != nil || !from.Superseded || from.TrafficUsed != 300 || from.TotalUsed != 40 {
+		t.Fatalf("source entitlement after upgrades: %+v %v", from, err)
+	}
+	var fulfilledB, fulfilledA PayOrder
+	if err := s.db.Where("out_trade_no = ?", orderB.Order.OutTradeNo).First(&fulfilledB).Error; err != nil || fulfilledB.Status != orderFulfilled || fulfilledB.UpgradeFallback {
+		t.Fatalf("order B: %+v %v", fulfilledB, err)
+	}
+	if err := s.db.Where("out_trade_no = ?", orderA.Order.OutTradeNo).First(&fulfilledA).Error; err != nil || fulfilledA.Status != orderFulfilled || !fulfilledA.UpgradeFallback {
+		t.Fatalf("order A fallback: %+v %v", fulfilledA, err)
+	}
+	var grantB, grantA Entitlement
+	if err := s.db.Where("order_id = ?", fulfilledB.ID).First(&grantB).Error; err != nil || grantB.TrafficUsed != 300 || grantB.TotalUsed != 40 || grantB.Superseded {
+		t.Fatalf("order B upgrade grant: %+v %v", grantB, err)
+	}
+	if err := s.db.Where("order_id = ?", fulfilledA.ID).First(&grantA).Error; err != nil || grantA.TrafficUsed != 0 || grantA.TotalUsed != 0 || grantA.Superseded {
+		t.Fatalf("late order A deducted source usage again: %+v %v", grantA, err)
 	}
 }
 

@@ -327,6 +327,7 @@ func (s *Service) fulfillOrder(ctx context.Context, outTradeNo, tradeNo string, 
 		if err := tx.Model(&Entitlement{}).Where("order_id = ?", order.ID).Count(&existing).Error; err != nil {
 			return err
 		}
+		fallback := false
 		if existing == 0 {
 			product := parseSnapshot(order.Snapshot)
 			if product.ID == 0 {
@@ -341,23 +342,31 @@ func (s *Service) fulfillOrder(ctx context.Context, outTradeNo, tradeNo string, 
 			if err := tx.Where("order_id = ?", order.ID).First(&granted).Error; err != nil {
 				return err
 			}
-			if err := tx.Model(&granted).Update("paid_amount", order.PayableAmount+order.UpgradeCredit).Error; err != nil {
-				return err
-			}
+			paidAmount := order.PayableAmount + order.UpgradeCredit
 			if order.FromEntitlementID > 0 {
 				from, err := lockEntitlement(tx, order.FromEntitlementID)
 				if err != nil {
 					return err
 				}
-				if from.UID != order.UID || from.Superseded || from.Revoked || !from.live(now) {
+				if from.UID != order.UID {
 					return errors.New("upgrade source is no longer valid")
 				}
-				if err := applyUpgradeGrant(tx, &granted, &from); err != nil {
+				if from.Superseded || from.Revoked || !from.live(now) {
+					// A late payment after the source was already consumed still grants
+					// the purchased product, without applying the upgrade deduction again.
+					fallback = true
+					paidAmount = order.PayableAmount
+				} else if err := applyUpgradeGrant(tx, &granted, &from); err != nil {
 					return err
 				}
 			}
+			if err := tx.Model(&granted).Update("paid_amount", paidAmount).Error; err != nil {
+				return err
+			}
 		}
-		return tx.Model(&order).Updates(map[string]any{"status": orderFulfilled, "fulfilled_at": now, "provider_trade_no": tradeNo}).Error
+		return tx.Model(&order).Updates(map[string]any{
+			"status": orderFulfilled, "fulfilled_at": now, "provider_trade_no": tradeNo, "upgrade_fallback": fallback,
+		}).Error
 	})
 	if err != nil {
 		return err

@@ -345,6 +345,12 @@ export function AdminOrders({ fail }: { fail: (e: Error) => void }) {
     { field: 'vip_level', headerName: 'VIP', width: 70 },
     { field: 'discount_rate', headerName: '折扣%', width: 80 },
     { field: 'status', headerName: '状态', width: 100 },
+    {
+      field: 'upgrade_fallback',
+      headerName: '升级回退',
+      width: 100,
+      valueGetter: (_: unknown, row: PayOrder) => (row.upgrade_fallback ? '是' : ''),
+    },
     { field: 'created_at', headerName: '时间', minWidth: 180, flex: 1, valueFormatter: date },
     {
       field: 'op',

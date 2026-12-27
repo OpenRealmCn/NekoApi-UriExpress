@@ -78,6 +78,7 @@ type PayOrder struct {
 	VIPDiscountRate   int        `gorm:"not null;default:0" json:"vip_discount_rate"`
 	UpgradeCredit     int64      `gorm:"not null;default:0" json:"upgrade_credit"`
 	FromEntitlementID uint64     `gorm:"not null;default:0" json:"from_entitlement_id"`
+	UpgradeFallback   bool       `gorm:"not null;default:false" json:"upgrade_fallback"`
 	PayableAmount     int64      `gorm:"not null" json:"payable_amount"`
 	Currency          string     `gorm:"size:8;not null" json:"currency"`
 	ProviderTradeNo   string     `gorm:"size:64" json:"provider_trade_no"`
