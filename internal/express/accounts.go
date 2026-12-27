@@ -71,6 +71,7 @@ type Profile struct {
 	Links      []LinkView  `json:"links"`
 	PathUsage  []PathUsage `json:"path_usage,omitempty"`
 	Balance    *Balance    `json:"balance,omitempty"`
+	Boost      *BoostView  `json:"boost,omitempty"`
 }
 
 func (cfg Config) profile(a Account, canRead bool, links []Link) Profile {

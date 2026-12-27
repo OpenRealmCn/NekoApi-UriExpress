@@ -14,6 +14,7 @@ export function TierTable({ tiers }: { tiers: Tier[] }) {
           <th>
             链接数<small> / 可自定义</small>
           </th>
+          <th>加量折扣</th>
         </tr>
       </thead>
       <tbody>
@@ -28,6 +29,7 @@ export function TierTable({ tiers }: { tiers: Tier[] }) {
             <td>
               {tier.link_limit} / {tier.custom_limit}
             </td>
+            <td>{tier.discount ? `减 ${tier.discount}%` : '原价'}</td>
           </tr>
         ))}
       </tbody>

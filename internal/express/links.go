@@ -146,6 +146,9 @@ func (s *Service) editLink(action string) gin.HandlerFunc {
 			if m == nil || a.Route == nil {
 				return errDenied
 			}
+			if boost, err := s.boostOn(tx, a.UID, now); err == nil {
+				m = applyBoost(m, boost)
+			}
 			links, err := accountLinks(tx, a.UID)
 			if err != nil {
 				return err

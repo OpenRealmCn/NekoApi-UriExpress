@@ -54,6 +54,14 @@ server {
         client_max_body_size 160k;
         {{template "control" .}}
     }
+    location ^~ /api/admin/billing {
+        client_max_body_size 64k;
+        {{template "control" .}}
+    }
+    location = /api/pay/notify {
+        client_max_body_size 16k;
+        {{template "control" .}}
+    }
     location = /api/config/stream {
         limit_conn stream_clients 20;
         proxy_buffering off;
@@ -82,6 +90,9 @@ server {
         auth_request_set $relay_path $upstream_http_x_relay_uri;
         auth_request_set $relay_auth $upstream_http_x_relay_authorization;
         auth_request_set $relay_protocols $upstream_http_x_relay_protocols;
+        auth_request_set $relay_uid $upstream_http_x_relay_uid;
+        auth_request_set $relay_bill $upstream_http_x_relay_bill;
+        post_action /_traffic;
         # Format local authentication failures only. Pass upstream errors through.
         proxy_intercept_errors off;
         error_page 401 = @relay_key_required;
@@ -176,5 +187,24 @@ server {
         proxy_set_header X-Goog-Api-Key $http_x_goog_api_key;
         proxy_set_header Sec-WebSocket-Protocol $http_sec_websocket_protocol;
         proxy_set_header Mj-Api-Secret $http_mj_api_secret;
+        proxy_set_header X-Original-Length $http_content_length;
+        proxy_set_header X-Original-Upgrade $http_upgrade;
+        proxy_set_header X-Original-Accept $http_accept;
+    }
+    location = /_traffic {
+        internal;
+        error_log /dev/null;
+        proxy_pass http://uri_app/internal/traffic;
+        proxy_pass_request_body off;
+        proxy_pass_request_headers off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Gateway-Secret "{{.Secret}}";
+        proxy_set_header X-UriExpress-Peer "{{.Peer}}";
+        proxy_set_header X-Traffic-UID $relay_uid;
+        proxy_set_header X-Traffic-Bill $relay_bill;
+        proxy_set_header X-Traffic-ID $request_id;
+        proxy_set_header X-Traffic-Request $request_length;
+        proxy_set_header X-Traffic-Sent $bytes_sent;
+        proxy_cache off;
     }
 }

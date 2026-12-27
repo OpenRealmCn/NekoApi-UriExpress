@@ -48,6 +48,7 @@ const fields = [
   ['daily_limit', '每日请求上限', 1e10],
   ['link_limit', '链接总数', 50],
   ['custom_limit', '自定义前缀名额', 50],
+  ['discount', '加量减免%', 99],
 ] as const
 
 type Props = { revision: number; onExpired: (e: Error) => void }
@@ -67,7 +68,7 @@ export default function SettingsPanel({ revision, onExpired }: Props) {
 
   const accept = (data: SettingsInfo) => {
     setInfo(data)
-    setDraft(data.values)
+    setDraft({ ...data.values, tiers: data.values.tiers.map((tier) => ({ ...tier, discount: tier.discount ?? 0 })) })
     setError('')
     setPassword('')
     setRestore(false)

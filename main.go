@@ -151,6 +151,8 @@ func main() {
 	audit, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { s.Audit(audit); close(done) }()
+	go s.Traffic(audit)
+	go s.SweepBilling(audit)
 	go func() {
 		log.Print("UriExpress listening on :8080")
 		if err := server.ListenAndServe(); err != http.ErrServerClosed {

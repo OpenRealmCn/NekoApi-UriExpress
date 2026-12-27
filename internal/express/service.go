@@ -35,6 +35,7 @@ type Service struct {
 	gateway, secret string
 	group           singleflight.Group
 	events          chan Event
+	pay             PaymentProvider
 }
 
 func New(db *gorm.DB, cache *redis.Client, c Config, gateway, secret, username, password string) (*Service, error) {
@@ -42,6 +43,9 @@ func New(db *gorm.DB, cache *redis.Client, c Config, gateway, secret, username, 
 		return nil, errors.New("use separate GATEWAY_SECRET and HMAC_SECRET (32+ characters)")
 	}
 	if err := db.AutoMigrate(&Account{}, &Link{}, &Admin{}, &Event{}, &SettingsRow{}); err != nil {
+		return nil, err
+	}
+	if err := migrateBilling(db); err != nil {
 		return nil, err
 	}
 	var count int64

@@ -15,6 +15,7 @@ import {
 import { DataGrid, type GridColDef } from '@mui/x-data-grid'
 import { zhCN } from '@mui/x-data-grid/locales'
 import { api, date, Failure, limit, money, type Config, type Profile, type Overview } from './api'
+import { AdminChannels, AdminOrders, AdminProducts } from './AdminBilling'
 import SettingsPanel from './SettingsPanel'
 import Metrics from './Stats'
 import { logout } from './User'
@@ -174,7 +175,7 @@ export default function Admin({ cfg }: { cfg: Config }) {
         const info = await api<Overview>('admin/overview')
         if (!live) return
         setOverview(info)
-        if (tab !== 3) {
+        if (tab < 3) {
           const list = await api<typeof rows>('admin/' + (tab === 0 ? 'accounts' : 'events') + suffix)
           if (live) setRows(list)
         }
@@ -307,7 +308,7 @@ export default function Admin({ cfg }: { cfg: Config }) {
       <div className="row">
         <h2>管理后台</h2>
         <div>
-          {tab !== 3 && <Button onClick={refresh}>刷新</Button>}
+          {tab < 3 && <Button onClick={refresh}>刷新</Button>}
           <Button onClick={() => setChangingPassword(true)}>修改密码</Button>
           <Button color="inherit" onClick={() => logout('admin').catch(fail)}>
             退出登录
@@ -325,12 +326,18 @@ export default function Admin({ cfg }: { cfg: Config }) {
         }}
         variant="scrollable"
       >
-        {['账户管理', '鉴权记录', '操作记录', '系统设置'].map((name) => (
+        {['账户管理', '鉴权记录', '操作记录', '系统设置', '加量商品', '支付通道', '加量订单'].map((name) => (
           <Tab label={name} key={name} />
         ))}
       </Tabs>
       {tab === 3 ? (
         <SettingsPanel revision={cfg.revision} onExpired={fail} />
+      ) : tab === 4 ? (
+        <AdminProducts fail={fail} />
+      ) : tab === 5 ? (
+        <AdminChannels fail={fail} />
+      ) : tab === 6 ? (
+        <AdminOrders fail={fail} />
       ) : (
         <>
           <div className="row">

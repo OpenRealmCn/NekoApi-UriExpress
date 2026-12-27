@@ -91,7 +91,7 @@ func (v settings) apply(c Config) (Config, error) {
 	c.Timeout = time.Duration(v.Timeout) * time.Millisecond
 	base := v.Tiers[0]
 	c.Minimum, c.RPM, c.DailyLimit, c.HigherTiers = base.Minimum, base.RPM, base.Daily, v.Tiers[1:]
-	c.LinkLimit, c.CustomLimit = base.LinkLimit, base.CustomLimit
+	c.LinkLimit, c.CustomLimit, c.Discount = base.LinkLimit, base.CustomLimit, base.Discount
 	if v.Forwarding != nil {
 		c.Forwarding = v.Forwarding
 	}
