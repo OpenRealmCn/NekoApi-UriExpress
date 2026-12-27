@@ -41,6 +41,7 @@ type Config struct {
 	DailyLimit      int64           `yaml:"daily_request_limit"`
 	LinkLimit       int             `yaml:"link_limit"`
 	CustomLimit     int             `yaml:"custom_limit"`
+	Discount        int             `yaml:"discount"`
 	Forwarding      []ForwardRule   `yaml:"forwarding"`
 	PublicEndpoints PublicEndpoints `yaml:"public_endpoints"`
 	HigherTiers     []Tier          `yaml:"vip_tiers"`
@@ -202,6 +203,9 @@ func (c Config) validate() error {
 		}
 		if tier.LinkLimit < 1 || tier.LinkLimit > 50 || tier.CustomLimit < 0 || tier.CustomLimit > tier.LinkLimit {
 			return fmt.Errorf("VIP %d 的链接总数应为 1–50，自定义名额不能为负或超过总数。", i+1)
+		}
+		if tier.Discount < 0 || tier.Discount > 99 {
+			return fmt.Errorf("VIP %d 的加量折扣应为 0–99，0 表示原价。", i+1)
 		}
 		previous = tier.Minimum
 	}

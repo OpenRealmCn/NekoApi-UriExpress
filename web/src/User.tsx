@@ -22,6 +22,7 @@ import Lock from '@mui/icons-material/LockOutlined'
 import Arrow from '@mui/icons-material/ArrowForwardRounded'
 import { api, date, Failure, money, type Activation, type Config, type Me } from './api'
 import Links from './Links'
+import Billing, { BoostSummary } from './Billing'
 import { MemberCard, TierTable } from './Membership'
 import Metrics from './Stats'
 import Train from './Train'
@@ -249,6 +250,8 @@ export function Dashboard({ cfg }: { cfg: Config }) {
           {p.membership && (
             <MemberCard member={p.membership} cfg={cfg} used={p.used} override={p.rpm !== null} />
           )}
+          {p.eligible && <BoostSummary profile={p} />}
+          {p.eligible && <Billing fail={fail} />}
           {p.eligible && data.stats && <Metrics stats={data.stats} />}
         </>
       )}

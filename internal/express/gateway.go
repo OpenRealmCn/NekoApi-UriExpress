@@ -262,14 +262,61 @@ func (s *Service) authorize(c *gin.Context) {
 		problem(c, err)
 		return
 	}
+	boost, boostErr := s.boostOf(ctx, a.UID, now)
+	if boostErr != nil {
+		problem(c, boostErr)
+		return
+	}
+	membership = applyBoost(membership, boost)
+	settings := s.billingSettings()
+	if settings.MaxRequestBytes > 0 {
+		if n, err := strconv.ParseInt(c.GetHeader("X-Original-Length"), 10, 64); err == nil && n > settings.MaxRequestBytes {
+			c.Status(413)
+			return
+		}
+	}
+	stream := strings.EqualFold(c.GetHeader("X-Original-Upgrade"), "websocket") ||
+		strings.Contains(strings.ToLower(c.GetHeader("X-Original-Accept")), "text/event-stream")
 	if !exempt {
 		retry, err := s.consume(ctx, a, membership, now, rule)
 		if err != nil {
 			problem(c, err)
 			return
 		}
+		if retry > 0 && membership.Daily > 0 {
+			var current Account
+			if err := db.Where("uid = ?", a.UID).First(&current).Error; err == nil {
+				_, day := windows(now)
+				if current.DayWindow == day && current.DayCount >= membership.Daily {
+					ok, payErr := s.consumePaidRequest(ctx, a.UID, now)
+					if payErr != nil {
+						problem(c, payErr)
+						return
+					}
+					if ok {
+						retry = 0
+					}
+				}
+			}
+		}
 		if retry > 0 {
 			c.Header("Retry-After", strconv.Itoa(retry))
+			c.Status(429)
+			return
+		}
+		if stream && membership.Daily > 0 && membership.DailyUsed >= membership.Daily && boost.RequestRemaining <= 0 {
+			ok, _ := s.trafficAvailable(ctx, a.UID, now)
+			if !ok {
+				c.Header("Retry-After", "60")
+				c.Status(429)
+				return
+			}
+		}
+		if ok, err := s.trafficAvailable(ctx, a.UID, now); err != nil {
+			problem(c, err)
+			return
+		} else if !ok {
+			c.Header("Retry-After", "60")
 			c.Status(429)
 			return
 		}
@@ -289,5 +336,11 @@ func (s *Service) authorize(c *gin.Context) {
 	c.Header("X-Relay-Name", relay.Hostname())
 	c.Header("X-Relay-Authorization", "Bearer "+key)
 	c.Header("X-Relay-Protocols", protocols)
+	c.Header("X-Relay-UID", strconv.FormatInt(a.UID, 10))
+	if exempt {
+		c.Header("X-Relay-Bill", "0")
+	} else {
+		c.Header("X-Relay-Bill", "1")
+	}
 	c.Status(204)
 }

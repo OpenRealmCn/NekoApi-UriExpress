@@ -38,7 +38,8 @@ func (s *Service) Handler(assets fs.FS) (http.Handler, error) {
 			c.Header("Cache-Control", "no-store")
 		}
 		c.Header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")
-		if c.Request.Method == "POST" {
+		payCallback := path == "/api/pay/notify" || path == "/api/pay/return"
+		if c.Request.Method == "POST" && !payCallback {
 			if c.GetHeader("X-UriExpress") != "1" || c.ContentType() != "application/json" {
 				fail(c, 403, "请求来源无效")
 				return
@@ -46,6 +47,9 @@ func (s *Service) Handler(assets fs.FS) (http.Handler, error) {
 			limit := int64(4096)
 			if c.Request.URL.Path == "/api/admin/settings" {
 				limit = 160 << 10
+			}
+			if strings.HasPrefix(c.Request.URL.Path, "/api/admin/billing") {
+				limit = 64 << 10
 			}
 			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 		}
@@ -61,6 +65,8 @@ func (s *Service) Handler(assets fs.FS) (http.Handler, error) {
 	})
 	r.GET("/internal/auth", s.authorize)
 	r.GET("/internal/public", s.publicRead)
+	r.GET("/internal/traffic", s.reportTraffic)
+	r.POST("/internal/traffic", s.reportTraffic)
 	for _, path := range []string{"", "/v1", "/v2"} {
 		for _, suffix := range []string{"", "/"} {
 			r.Match([]string{http.MethodGet, http.MethodHead}, "/:route"+path+suffix, s.baseURLInfo)
@@ -72,12 +78,19 @@ func (s *Service) Handler(assets fs.FS) (http.Handler, error) {
 	r.POST("/api/user/login", s.login("user"))
 	r.POST("/api/user/activate", s.login("user"))
 	r.POST("/api/admin/login", s.login("admin"))
+	r.GET("/api/pay/notify", s.payNotify)
+	r.POST("/api/pay/notify", s.payNotify)
+	r.GET("/api/pay/return", s.payReturn)
 	u := r.Group("/api/user", s.protected("user"))
 	u.POST("/logout", s.logout("user"))
 	u.GET("/me", s.me)
 	u.POST("/reset", s.editLink("reset"))
 	u.POST("/links", s.editLink("create"))
 	u.POST("/links/delete", s.editLink("delete"))
+	u.GET("/billing", s.userBilling)
+	u.POST("/orders", s.createOrder)
+	u.GET("/orders", s.userOrders)
+	u.GET("/orders/:no", s.userOrder)
 	a := r.Group("/api/admin", s.protected("admin"))
 	a.POST("/logout", s.logout("admin"))
 	a.POST("/password", s.rotatePassword)
@@ -87,6 +100,16 @@ func (s *Service) Handler(assets fs.FS) (http.Handler, error) {
 	a.GET("/accounts", s.accounts)
 	a.POST("/accounts/:uid", s.update)
 	a.GET("/events", s.history)
+	a.GET("/billing/products", s.adminProducts)
+	a.POST("/billing/products", s.saveProduct)
+	a.GET("/billing/channels", s.adminChannels)
+	a.POST("/billing/channels", s.saveChannel)
+	a.GET("/billing/orders", s.adminOrders)
+	a.POST("/billing/reconcile", s.adminReconcile)
+	a.GET("/billing/settings", s.adminBillingSettings)
+	a.POST("/billing/settings", s.saveBillingSettings)
+	a.GET("/billing/entitlements", s.adminEntitlements)
+	a.POST("/billing/entitlements", s.adjustEntitlement)
 	if assets != nil {
 		r.StaticFS("/assets", http.FS(mustSub(assets, "assets")))
 		for _, path := range []string{"/", "/dashboard", "/docs", "/admin"} {
@@ -142,6 +165,13 @@ func (s *Service) me(c *gin.Context) {
 	}
 	profile := cfg.profile(a, v.CanRead, links)
 	profile.Balance = v.Balance
+	if v.CanRead {
+		if boost, err := s.boostOf(ctx, v.UID, time.Now()); err == nil && (boost.Enabled || len(boost.Items) > 0) {
+			profile.Boost = &boost
+			profile.Membership = applyBoost(profile.Membership, boost)
+			profile.Links = cfg.linkViews(links, profile.Membership)
+		}
+	}
 	if !v.CanRead {
 		c.JSON(200, gin.H{"profile": profile, "stats": nil})
 		return
