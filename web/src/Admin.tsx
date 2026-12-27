@@ -39,6 +39,15 @@ const actions: Record<string, string> = {
   admin_reset: '重置全部链接',
   limit: '设置限流',
   auth: '鉴权',
+  billing_product: '保存加量商品',
+  billing_product_delete: '删除加量商品',
+  billing_channel: '保存支付通道',
+  billing_channel_delete: '删除支付方式',
+  billing_grant: '发放加量权益',
+  billing_revoke: '撤销加量权益',
+  billing_adjust: '调整加量权益',
+  billing_order_manual_fulfill: '手动补单',
+  billing_order_delete: '删除订单',
 }
 const prompts: Record<string, string> = {
   block: '停用后，该账户的所有密钥都将无法使用加速地址。原有 New API 服务不受影响。',

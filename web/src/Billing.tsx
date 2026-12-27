@@ -42,7 +42,7 @@ export default function Billing({ fail }: { fail: (e: Error) => void }) {
     ])
     setCatalog(next)
     setOrders(history.items)
-    if (!channel && next.channels[0]) setChannel(next.channels[0].id)
+    if (!channel && next.channels?.[0]) setChannel(next.channels[0].id)
   }
 
   useEffect(() => {
@@ -78,7 +78,8 @@ export default function Billing({ fail }: { fail: (e: Error) => void }) {
   }, [orderNo])
 
   if (!catalog) return error ? <Alert severity="error">{error}</Alert> : <CircularProgress />
-  if (!catalog.enabled && catalog.boost.items.length === 0) return null
+  const boost = catalog.boost ?? { enabled: false, traffic_remaining: null, traffic_used: 0, free_traffic_bytes: 0, free_remaining: null, request_remaining: 0, boost_rpm: 0, boost_links: 0, boost_custom: 0, expires_at: null, items: [] }
+  if (!catalog.enabled && boost.items.length === 0) return null
 
   const buy = async (product: Offer) => {
     if (!channel && product.payable_amount > 0) {
@@ -90,7 +91,7 @@ export default function Billing({ fail }: { fail: (e: Error) => void }) {
     try {
       const created = await api<{ pay_url: string; fulfilled?: boolean }>('user/orders', {
         product_id: product.id,
-        channel_id: channel || catalog.channels[0]?.id,
+        channel_id: channel || catalog.channels?.[0]?.id,
       })
       if (created.fulfilled || !created.pay_url) {
         setNotice('升级已完成，加量权益已到账。')
@@ -107,7 +108,6 @@ export default function Billing({ fail }: { fail: (e: Error) => void }) {
     }
   }
 
-  const boost = catalog.boost
   return (
     <>
       <Paper className="card billing" elevation={0}>
@@ -143,7 +143,7 @@ export default function Billing({ fail }: { fail: (e: Error) => void }) {
         <Paper className="card" elevation={0}>
           <div className="row">
             <h3>购买加量</h3>
-            {catalog.channels.length > 0 && (
+            {(catalog.channels ?? []).length > 0 && (
               <FormControl size="small" sx={{ minWidth: 180 }}>
                 <InputLabel id="pay-channel">支付通道</InputLabel>
                 <Select
@@ -152,7 +152,7 @@ export default function Billing({ fail }: { fail: (e: Error) => void }) {
                   value={channel || ''}
                   onChange={(e) => setChannel(Number(e.target.value))}
                 >
-                  {catalog.channels.map((item) => (
+                  {(catalog.channels ?? []).map((item) => (
                     <MenuItem key={item.id} value={item.id}>
                       {item.label || item.name} · {item.method}
                     </MenuItem>
@@ -164,7 +164,7 @@ export default function Billing({ fail }: { fail: (e: Error) => void }) {
           {notice && <Alert severity="success">{notice}</Alert>}
           {error && <Alert severity="error">{error}</Alert>}
           <div className="plan-grid">
-            {catalog.products.map((product) => (
+            {(catalog.products ?? []).map((product) => (
               <Paper key={product.id} className={'plan-card' + (product.highlight ? ' highlight' : '')} elevation={0}>
                 <div className="row">
                   <strong>{product.name}</strong>
@@ -194,7 +194,7 @@ export default function Billing({ fail }: { fail: (e: Error) => void }) {
                   {product.boost_rpm > 0 && <li>RPM +{product.boost_rpm}</li>}
                   {product.boost_links > 0 && <li>链接 +{product.boost_links}</li>}
                 </ul>
-                <Button variant="contained" disabled={busy || (!catalog.channels.length && product.payable_amount > 0)} onClick={() => setPending(product)}>
+                <Button variant="contained" disabled={busy || (!(catalog.channels ?? []).length && product.payable_amount > 0)} onClick={() => setPending(product)}>
                   {product.from_entitlement_id ? '升级' : '立即购买'}
                 </Button>
               </Paper>
@@ -283,7 +283,7 @@ export default function Billing({ fail }: { fail: (e: Error) => void }) {
 }
 
 export function BoostSummary({ profile }: { profile: Me['profile'] }) {
-  if (!profile.boost || (!profile.boost.enabled && profile.boost.items.length === 0)) return null
+  if (!profile.boost || (!profile.boost.enabled && (profile.boost.items ?? []).length === 0)) return null
   return (
     <p className="boost-line">
       加量流量 {profile.boost.traffic_remaining == null ? '—' : bytes(profile.boost.traffic_remaining)}

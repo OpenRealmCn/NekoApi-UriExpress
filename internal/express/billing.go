@@ -230,6 +230,15 @@ func (s *Service) billingEnabled() bool {
 	return n > 0
 }
 
+// VIP quotes use the stored account usage. Sessions without a recorded usage
+// value are billed at full price so a missing quota lookup cannot invent a tier.
+func billingMember(a Account, cfg Config, now time.Time) *Membership {
+	if a.Used == nil {
+		return nil
+	}
+	return a.membership(cfg, now)
+}
+
 func quotePrice(original int64, vipLevel, discount int, apply bool) Quote {
 	q := Quote{OriginalAmount: original, VIPLevel: vipLevel, DiscountRate: 0, VIPDiscountRate: 0, PayableAmount: original}
 	if !apply || discount <= 0 || original <= 0 {

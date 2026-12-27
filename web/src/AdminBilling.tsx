@@ -2,6 +2,10 @@ import { useEffect, useState } from 'react'
 import {
   Alert,
   Button,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   FormControlLabel,
   Paper,
   Switch,
@@ -20,6 +24,39 @@ import {
   type PayOrder,
   type Product,
 } from './api'
+
+function ConfirmDialog({
+  title,
+  body,
+  confirm,
+  busy,
+  onClose,
+  onConfirm,
+}: {
+  title: string
+  body: string
+  confirm: string
+  busy: boolean
+  onClose: () => void
+  onConfirm: () => void
+}) {
+  return (
+    <Dialog open onClose={() => !busy && onClose()} maxWidth="xs" fullWidth>
+      <DialogTitle>{title}</DialogTitle>
+      <DialogContent>
+        <p>{body}</p>
+      </DialogContent>
+      <DialogActions>
+        <Button disabled={busy} onClick={onClose}>
+          取消
+        </Button>
+        <Button color="error" variant="contained" disabled={busy} onClick={onConfirm}>
+          {confirm}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  )
+}
 
 const emptyProduct: Product = {
   id: 0,
@@ -63,6 +100,8 @@ export function AdminProducts({ fail }: { fail: (e: Error) => void }) {
   const [draft, setDraft] = useState<Product>(emptyProduct)
   const [settings, setSettings] = useState<BillingSettings>()
   const [error, setError] = useState('')
+  const [removing, setRemoving] = useState<Product>()
+  const [busy, setBusy] = useState(false)
   const load = () =>
     Promise.all([api<{ items: Product[] }>('admin/billing/products'), api<BillingSettings>('admin/billing/settings')])
       .then(([list, cfg]) => {
@@ -176,12 +215,36 @@ export function AdminProducts({ fail }: { fail: (e: Error) => void }) {
                 <td>{item.enabled ? '上架' : '下架'}</td>
                 <td>
                   <Button onClick={() => setDraft(item)}>编辑</Button>
+                  <Button color="error" onClick={() => setRemoving(item)}>
+                    删除
+                  </Button>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </Paper>
+      {removing && (
+        <ConfirmDialog
+          title="删除商品"
+          body={`确定删除「${removing.name}」？已售出订单快照和已发放权益不会受影响。`}
+          confirm="删除商品"
+          busy={busy}
+          onClose={() => setRemoving(undefined)}
+          onConfirm={() => {
+            setBusy(true)
+            setError('')
+            api<{ items: Product[] }>('admin/billing/products/' + removing.id, {}, 'DELETE')
+              .then((list) => {
+                setItems(list.items)
+                if (draft.id === removing.id) setDraft(emptyProduct)
+                setRemoving(undefined)
+              })
+              .catch((e) => setError((e as Error).message))
+              .finally(() => setBusy(false))
+          }}
+        />
+      )}
       {settings && (
         <Paper className="card" elevation={0}>
           <h3>计量设置</h3>
@@ -221,6 +284,8 @@ export function AdminChannels({ fail }: { fail: (e: Error) => void }) {
   const [items, setItems] = useState<Channel[]>([])
   const [draft, setDraft] = useState<Channel>(emptyChannel)
   const [error, setError] = useState('')
+  const [removing, setRemoving] = useState<Channel>()
+  const [busy, setBusy] = useState(false)
   const load = () =>
     api<{ items: Channel[] }>('admin/billing/channels')
       .then((list) => setItems(list.items))
@@ -308,11 +373,35 @@ export function AdminChannels({ fail }: { fail: (e: Error) => void }) {
               <td>{item.enabled ? '启用' : '停用'}</td>
               <td>
                 <Button onClick={() => setDraft({ ...item, secret: '' })}>编辑</Button>
+                <Button color="error" onClick={() => setRemoving(item)}>
+                  删除
+                </Button>
               </td>
             </tr>
           ))}
         </tbody>
       </table>
+      {removing && (
+        <ConfirmDialog
+          title="删除支付方式"
+          body={`确定删除「${removing.name}」？历史订单仍会保留，但无法再通过该通道发起新的支付。`}
+          confirm="删除支付方式"
+          busy={busy}
+          onClose={() => setRemoving(undefined)}
+          onConfirm={() => {
+            setBusy(true)
+            setError('')
+            api<{ items: Channel[] }>('admin/billing/channels/' + removing.id, {}, 'DELETE')
+              .then((list) => {
+                setItems(list.items)
+                if (draft.id === removing.id) setDraft(emptyChannel)
+                setRemoving(undefined)
+              })
+              .catch((e) => setError((e as Error).message))
+              .finally(() => setBusy(false))
+          }}
+        />
+      )}
     </Paper>
   )
 }
@@ -324,6 +413,8 @@ export function AdminOrders({ fail }: { fail: (e: Error) => void }) {
   const [entUid, setEntUid] = useState('')
   const [boost, setBoost] = useState<Boost>()
   const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<{ kind: 'reconcile' | 'fulfill' | 'delete'; order: PayOrder }>()
   const load = () =>
     api<typeof rows>(`admin/billing/orders?page=${page}&uid=${encodeURIComponent(uid)}`)
       .then(setRows)
@@ -331,6 +422,22 @@ export function AdminOrders({ fail }: { fail: (e: Error) => void }) {
   useEffect(() => {
     load()
   }, [page, uid])
+  const runPending = () => {
+    if (!pending) return
+    setBusy(true)
+    setError('')
+    const done = () => {
+      setPending(undefined)
+      return load()
+    }
+    const req =
+      pending.kind === 'reconcile'
+        ? api('admin/billing/reconcile', { out_trade_no: pending.order.out_trade_no })
+        : pending.kind === 'fulfill'
+          ? api('admin/billing/orders/' + encodeURIComponent(pending.order.out_trade_no) + '/fulfill', {})
+          : api('admin/billing/orders/' + encodeURIComponent(pending.order.out_trade_no), {}, 'DELETE')
+    req.then(done).catch((e) => setError((e as Error).message)).finally(() => setBusy(false))
+  }
   const cols: GridColDef<PayOrder>[] = [
     { field: 'out_trade_no', headerName: '订单号', width: 220 },
     { field: 'uid', headerName: '账户', width: 90 },
@@ -354,18 +461,21 @@ export function AdminOrders({ fail }: { fail: (e: Error) => void }) {
     { field: 'created_at', headerName: '时间', minWidth: 180, flex: 1, valueFormatter: date },
     {
       field: 'op',
-      headerName: '对账',
-      width: 100,
+      headerName: '操作',
+      width: 280,
+      sortable: false,
       renderCell: ({ row }) => (
-        <Button
-          onClick={() =>
-            api('admin/billing/reconcile', { out_trade_no: row.out_trade_no })
-              .then(load)
-              .catch((e) => setError(e.message))
-          }
-        >
-          查询
-        </Button>
+        <>
+          {row.status !== 'fulfilled' && (
+            <Button onClick={() => setPending({ kind: 'reconcile', order: row })}>查单补发</Button>
+          )}
+          {row.status !== 'fulfilled' && (
+            <Button onClick={() => setPending({ kind: 'fulfill', order: row })}>手动补单</Button>
+          )}
+          <Button color="error" onClick={() => setPending({ kind: 'delete', order: row })}>
+            删除
+          </Button>
+        </>
       ),
     },
   ]
@@ -375,6 +485,24 @@ export function AdminOrders({ fail }: { fail: (e: Error) => void }) {
       <div className="row">
         <TextField size="small" label="账户 ID" value={uid} onChange={(e) => setUid(e.target.value.replace(/\D/g, ''))} />
       </div>
+      {pending && (
+        <ConfirmDialog
+          title={pending.kind === 'delete' ? '删除订单' : pending.kind === 'fulfill' ? '手动补单' : '查单补发'}
+          body={
+            pending.kind === 'delete'
+              ? pending.order.status === 'fulfilled'
+                ? `确定删除订单 ${pending.order.out_trade_no}？删除订单记录不会撤销已经发放的加量权益。`
+                : `确定删除订单 ${pending.order.out_trade_no}？此操作不可恢复。`
+              : pending.kind === 'fulfill'
+                ? `确定将订单 ${pending.order.out_trade_no} 手动标记为已支付并发放权益？已到账订单不会重复发放。`
+                : `将向支付通道查询订单 ${pending.order.out_trade_no}，若上游确认已支付则补发权益。`
+          }
+          confirm={pending.kind === 'delete' ? '删除订单' : pending.kind === 'fulfill' ? '确认补单' : '查询并补发'}
+          busy={busy}
+          onClose={() => setPending(undefined)}
+          onConfirm={runPending}
+        />
+      )}
       <div style={{ height: 480 }}>
         <DataGrid
           rows={rows.items}
