@@ -139,7 +139,7 @@ export type Channel = {
   pid: string
   secret?: string
   secret_set?: boolean
-  method: 'alipay' | 'wxpay' | 'usdt'
+  method: string
   icon: string
   label: string
   enabled: boolean

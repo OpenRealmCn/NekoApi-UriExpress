@@ -12,11 +12,15 @@ import (
 )
 
 type stubPay struct {
-	paid   bool
-	amount int64
+	paid        bool
+	amount      int64
+	checkoutErr error
 }
 
 func (s stubPay) CheckoutURL(context.Context, PayChannel, PayOrder, string, string, string) (string, error) {
+	if s.checkoutErr != nil {
+		return "", s.checkoutErr
+	}
 	return "https://pay.example/submit.php", nil
 }
 func (s stubPay) VerifyNotify(channel PayChannel, values url.Values) error {

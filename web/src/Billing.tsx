@@ -25,6 +25,10 @@ const statusText: Record<string, string> = {
   failed: '失败',
 }
 
+function discountLabel(vipLevel: number, discountRate: number) {
+  return vipLevel === 0 ? `优惠减 ${discountRate}%` : `VIP ${vipLevel} 减 ${discountRate}%`
+}
+
 export default function Billing({ fail }: { fail: (e: Error) => void }) {
   const [catalog, setCatalog] = useState<BillingCatalog>()
   const [orders, setOrders] = useState<PayOrder[]>([])
@@ -177,7 +181,7 @@ export default function Billing({ fail }: { fail: (e: Error) => void }) {
                       <s>{yuan(product.original_amount, product.currency)}</s>
                       <b>{yuan(product.payable_amount, product.currency)}</b>
                       {product.discount_rate > 0 && (
-                        <Chip size="small" color="primary" label={`VIP ${product.vip_level} 减 ${product.discount_rate}%`} />
+                        <Chip size="small" color="primary" label={discountLabel(product.vip_level, product.discount_rate)} />
                       )}
                       {product.upgrade_credit > 0 && <Chip size="small" label="升级抵扣" />}
                     </>
@@ -243,7 +247,7 @@ export default function Billing({ fail }: { fail: (e: Error) => void }) {
                 </div>
                 <div>
                   <dt>会员折扣</dt>
-                  <dd>{pending.discount_rate ? `VIP ${pending.vip_level} 减 ${pending.discount_rate}%` : '无'}</dd>
+                  <dd>{pending.discount_rate ? discountLabel(pending.vip_level, pending.discount_rate) : '无'}</dd>
                 </div>
                 {pending.from_entitlement_id > 0 && (
                   <>
