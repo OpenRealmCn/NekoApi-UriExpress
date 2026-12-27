@@ -30,6 +30,7 @@ function ConfirmDialog({
   body,
   confirm,
   busy,
+  error,
   onClose,
   onConfirm,
 }: {
@@ -37,6 +38,7 @@ function ConfirmDialog({
   body: string
   confirm: string
   busy: boolean
+  error?: string
   onClose: () => void
   onConfirm: () => void
 }) {
@@ -45,6 +47,7 @@ function ConfirmDialog({
       <DialogTitle>{title}</DialogTitle>
       <DialogContent>
         <p>{body}</p>
+        {error && <Alert severity="error">{error}</Alert>}
       </DialogContent>
       <DialogActions>
         <Button disabled={busy} onClick={onClose}>
@@ -102,6 +105,7 @@ export function AdminProducts({ fail }: { fail: (e: Error) => void }) {
   const [error, setError] = useState('')
   const [removing, setRemoving] = useState<Product>()
   const [busy, setBusy] = useState(false)
+  const [modalError, setModalError] = useState('')
   const load = () =>
     Promise.all([api<{ items: Product[] }>('admin/billing/products'), api<BillingSettings>('admin/billing/settings')])
       .then(([list, cfg]) => {
@@ -215,7 +219,13 @@ export function AdminProducts({ fail }: { fail: (e: Error) => void }) {
                 <td>{item.enabled ? '上架' : '下架'}</td>
                 <td>
                   <Button onClick={() => setDraft(item)}>编辑</Button>
-                  <Button color="error" onClick={() => setRemoving(item)}>
+                  <Button
+                    color="error"
+                    onClick={() => {
+                      setModalError('')
+                      setRemoving(item)
+                    }}
+                  >
                     删除
                   </Button>
                 </td>
@@ -230,17 +240,18 @@ export function AdminProducts({ fail }: { fail: (e: Error) => void }) {
           body={`确定删除「${removing.name}」？已售出订单快照和已发放权益不会受影响。`}
           confirm="删除商品"
           busy={busy}
+          error={modalError}
           onClose={() => setRemoving(undefined)}
           onConfirm={() => {
             setBusy(true)
-            setError('')
+            setModalError('')
             api<{ items: Product[] }>('admin/billing/products/' + removing.id, {}, 'DELETE')
               .then((list) => {
                 setItems(list.items)
                 if (draft.id === removing.id) setDraft(emptyProduct)
                 setRemoving(undefined)
               })
-              .catch((e) => setError((e as Error).message))
+              .catch((e) => setModalError((e as Error).message))
               .finally(() => setBusy(false))
           }}
         />
@@ -286,6 +297,7 @@ export function AdminChannels({ fail }: { fail: (e: Error) => void }) {
   const [error, setError] = useState('')
   const [removing, setRemoving] = useState<Channel>()
   const [busy, setBusy] = useState(false)
+  const [modalError, setModalError] = useState('')
   const load = () =>
     api<{ items: Channel[] }>('admin/billing/channels')
       .then((list) => setItems(list.items))
@@ -373,7 +385,13 @@ export function AdminChannels({ fail }: { fail: (e: Error) => void }) {
               <td>{item.enabled ? '启用' : '停用'}</td>
               <td>
                 <Button onClick={() => setDraft({ ...item, secret: '' })}>编辑</Button>
-                <Button color="error" onClick={() => setRemoving(item)}>
+                <Button
+                  color="error"
+                  onClick={() => {
+                    setModalError('')
+                    setRemoving(item)
+                  }}
+                >
                   删除
                 </Button>
               </td>
@@ -387,17 +405,18 @@ export function AdminChannels({ fail }: { fail: (e: Error) => void }) {
           body={`确定删除「${removing.name}」？历史订单仍会保留，但无法再通过该通道发起新的支付。`}
           confirm="删除支付方式"
           busy={busy}
+          error={modalError}
           onClose={() => setRemoving(undefined)}
           onConfirm={() => {
             setBusy(true)
-            setError('')
+            setModalError('')
             api<{ items: Channel[] }>('admin/billing/channels/' + removing.id, {}, 'DELETE')
               .then((list) => {
                 setItems(list.items)
                 if (draft.id === removing.id) setDraft(emptyChannel)
                 setRemoving(undefined)
               })
-              .catch((e) => setError((e as Error).message))
+              .catch((e) => setModalError((e as Error).message))
               .finally(() => setBusy(false))
           }}
         />
@@ -415,6 +434,7 @@ export function AdminOrders({ fail }: { fail: (e: Error) => void }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [pending, setPending] = useState<{ kind: 'reconcile' | 'fulfill' | 'delete'; order: PayOrder }>()
+  const [modalError, setModalError] = useState('')
   const load = () =>
     api<typeof rows>(`admin/billing/orders?page=${page}&uid=${encodeURIComponent(uid)}`)
       .then(setRows)
@@ -425,7 +445,7 @@ export function AdminOrders({ fail }: { fail: (e: Error) => void }) {
   const runPending = () => {
     if (!pending) return
     setBusy(true)
-    setError('')
+    setModalError('')
     const done = () => {
       setPending(undefined)
       return load()
@@ -436,7 +456,7 @@ export function AdminOrders({ fail }: { fail: (e: Error) => void }) {
         : pending.kind === 'fulfill'
           ? api('admin/billing/orders/' + encodeURIComponent(pending.order.out_trade_no) + '/fulfill', {})
           : api('admin/billing/orders/' + encodeURIComponent(pending.order.out_trade_no), {}, 'DELETE')
-    req.then(done).catch((e) => setError((e as Error).message)).finally(() => setBusy(false))
+    req.then(done).catch((e) => setModalError((e as Error).message)).finally(() => setBusy(false))
   }
   const cols: GridColDef<PayOrder>[] = [
     { field: 'out_trade_no', headerName: '订单号', width: 220 },
@@ -467,12 +487,32 @@ export function AdminOrders({ fail }: { fail: (e: Error) => void }) {
       renderCell: ({ row }) => (
         <>
           {row.status !== 'fulfilled' && (
-            <Button onClick={() => setPending({ kind: 'reconcile', order: row })}>查单补发</Button>
+            <Button
+              onClick={() => {
+                setModalError('')
+                setPending({ kind: 'reconcile', order: row })
+              }}
+            >
+              查单补发
+            </Button>
           )}
           {row.status !== 'fulfilled' && (
-            <Button onClick={() => setPending({ kind: 'fulfill', order: row })}>手动补单</Button>
+            <Button
+              onClick={() => {
+                setModalError('')
+                setPending({ kind: 'fulfill', order: row })
+              }}
+            >
+              手动补单
+            </Button>
           )}
-          <Button color="error" onClick={() => setPending({ kind: 'delete', order: row })}>
+          <Button
+            color="error"
+            onClick={() => {
+              setModalError('')
+              setPending({ kind: 'delete', order: row })
+            }}
+          >
             删除
           </Button>
         </>
@@ -492,13 +532,16 @@ export function AdminOrders({ fail }: { fail: (e: Error) => void }) {
             pending.kind === 'delete'
               ? pending.order.status === 'fulfilled'
                 ? `确定删除订单 ${pending.order.out_trade_no}？删除订单记录不会撤销已经发放的加量权益。`
-                : `确定删除订单 ${pending.order.out_trade_no}？此操作不可恢复。`
+                : pending.order.status === 'pending'
+                  ? `订单 ${pending.order.out_trade_no} 仍待支付，删除前请等待超时或确认状态。`
+                  : `确定删除订单 ${pending.order.out_trade_no}？此操作不可恢复。`
               : pending.kind === 'fulfill'
                 ? `确定将订单 ${pending.order.out_trade_no} 手动标记为已支付并发放权益？已到账订单不会重复发放。`
                 : `将向支付通道查询订单 ${pending.order.out_trade_no}，若上游确认已支付则补发权益。`
           }
           confirm={pending.kind === 'delete' ? '删除订单' : pending.kind === 'fulfill' ? '确认补单' : '查询并补发'}
           busy={busy}
+          error={modalError}
           onClose={() => setPending(undefined)}
           onConfirm={runPending}
         />

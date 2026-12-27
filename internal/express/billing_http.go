@@ -62,6 +62,9 @@ func (s *Service) userBilling(c *gin.Context) {
 			problem(c, err)
 			return
 		}
+		if !v.CanRead {
+			quote.VIPLevel = 0
+		}
 		offers = append(offers, offer{Product: p, Quote: quote})
 	}
 	publicChannels := make([]PayChannel, 0, len(channels))
@@ -249,11 +252,11 @@ func (s *Service) payReturn(c *gin.Context) {
 
 func (s *Service) fulfillNotify(c *gin.Context, values url.Values) error {
 	var order PayOrder
-	if err := s.db.WithContext(c.Request.Context()).Where("out_trade_no = ?", values.Get("out_trade_no")).First(&order).Error; err != nil {
+	if err := s.db.WithContext(c.Request.Context()).Unscoped().Where("out_trade_no = ?", values.Get("out_trade_no")).First(&order).Error; err != nil {
 		return errPayOrder
 	}
 	var channel PayChannel
-	if err := s.db.WithContext(c.Request.Context()).First(&channel, order.ChannelID).Error; err != nil {
+	if err := s.db.WithContext(c.Request.Context()).Unscoped().First(&channel, order.ChannelID).Error; err != nil {
 		return errPayChannel
 	}
 	if err := s.provider().VerifyNotify(channel, values); err != nil {
@@ -280,7 +283,7 @@ func (s *Service) fulfillNotify(c *gin.Context, values url.Values) error {
 
 func (s *Service) reconcileOrder(ctx context.Context, outTradeNo string) error {
 	var order PayOrder
-	if err := s.db.WithContext(ctx).Where("out_trade_no = ?", outTradeNo).First(&order).Error; err != nil {
+	if err := s.db.WithContext(ctx).Unscoped().Where("out_trade_no = ?", outTradeNo).First(&order).Error; err != nil {
 		return err
 	}
 	if order.Status == orderFulfilled {
@@ -288,7 +291,7 @@ func (s *Service) reconcileOrder(ctx context.Context, outTradeNo string) error {
 	}
 	s.lazyExpire(ctx, &order, time.Now())
 	var channel PayChannel
-	if err := s.db.WithContext(ctx).First(&channel, order.ChannelID).Error; err != nil {
+	if err := s.db.WithContext(ctx).Unscoped().First(&channel, order.ChannelID).Error; err != nil {
 		return err
 	}
 	paid, tradeNo, amount, err := s.provider().QueryPaid(ctx, channel, outTradeNo)
@@ -307,7 +310,7 @@ func (s *Service) reconcileOrder(ctx context.Context, outTradeNo string) error {
 func (s *Service) fulfillOrder(ctx context.Context, outTradeNo, tradeNo string, paidCents int64) error {
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var order PayOrder
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("out_trade_no = ?", outTradeNo).First(&order).Error; err != nil {
+		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("out_trade_no = ?", outTradeNo).First(&order).Error; err != nil {
 			return err
 		}
 		if order.Status == orderFulfilled {
@@ -323,7 +326,7 @@ func (s *Service) fulfillOrder(ctx context.Context, outTradeNo, tradeNo string, 
 		if order.Status != orderPaid {
 			order.Status, order.PaidAt = orderPaid, &now
 			order.ProviderTradeNo = tradeNo
-			if err := tx.Model(&order).Updates(map[string]any{"status": orderPaid, "paid_at": now, "provider_trade_no": tradeNo}).Error; err != nil {
+			if err := tx.Unscoped().Model(&order).Updates(map[string]any{"status": orderPaid, "paid_at": now, "provider_trade_no": tradeNo}).Error; err != nil {
 				return err
 			}
 		}
@@ -368,7 +371,7 @@ func (s *Service) fulfillOrder(ctx context.Context, outTradeNo, tradeNo string, 
 				return err
 			}
 		}
-		return tx.Model(&order).Updates(map[string]any{
+		return tx.Unscoped().Model(&order).Updates(map[string]any{
 			"status": orderFulfilled, "fulfilled_at": now, "provider_trade_no": tradeNo, "upgrade_fallback": fallback,
 		}).Error
 	})
@@ -376,7 +379,7 @@ func (s *Service) fulfillOrder(ctx context.Context, outTradeNo, tradeNo string, 
 		return err
 	}
 	var order PayOrder
-	if s.db.WithContext(ctx).Where("out_trade_no = ?", outTradeNo).First(&order).Error == nil {
+	if s.db.WithContext(ctx).Unscoped().Where("out_trade_no = ?", outTradeNo).First(&order).Error == nil {
 		_ = s.cache.Del(ctx, s.trafficKey(order.UID)).Err()
 	}
 	return nil
@@ -525,7 +528,7 @@ func (s *Service) deleteChannel(c *gin.Context) {
 		problem(c, err)
 		return
 	}
-	if err := s.db.WithContext(ctx).Delete(&PayChannel{}, id).Error; err != nil {
+	if err := s.db.WithContext(ctx).Delete(&channel).Error; err != nil {
 		problem(c, err)
 		return
 	}
@@ -564,7 +567,7 @@ func (s *Service) adminReconcile(c *gin.Context) {
 		return
 	}
 	var order PayOrder
-	_ = s.db.Where("out_trade_no = ?", in.OutTradeNo).First(&order).Error
+	_ = s.db.Unscoped().Where("out_trade_no = ?", in.OutTradeNo).First(&order).Error
 	c.JSON(200, order)
 }
 
@@ -604,6 +607,10 @@ func (s *Service) manualFulfill(c *gin.Context) {
 		fail(c, 404, errPayOrder.Error())
 		return
 	}
+	if order.Status == orderFulfilled {
+		fail(c, 409, "该订单已完成发放，无需重复补单")
+		return
+	}
 	if err := s.fulfillOrder(c.Request.Context(), outTradeNo, tradeNo, order.PayableAmount); err != nil {
 		fail(c, 409, "无法完成补单，请稍后重试。")
 		return
@@ -623,6 +630,10 @@ func (s *Service) deleteOrder(c *gin.Context) {
 	var order PayOrder
 	if err := s.db.WithContext(ctx).Where("out_trade_no = ?", outTradeNo).First(&order).Error; err != nil {
 		fail(c, 404, errPayOrder.Error())
+		return
+	}
+	if order.Status == orderPending {
+		fail(c, 409, "待支付订单不可删除，请等待超时或确认状态后再操作")
 		return
 	}
 	if err := s.db.WithContext(ctx).Delete(&order).Error; err != nil {

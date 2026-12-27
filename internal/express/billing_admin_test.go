@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func getJSON(t *testing.T, h http.Handler, path string, cookie *http.Cookie, want int) *httptest.ResponseRecorder {
@@ -149,8 +151,8 @@ func TestLimitedKeyCanPurchaseBoostWithoutQuotaLeak(t *testing.T) {
 	if err := json.Unmarshal(catalogOut.Body.Bytes(), &catalog); err != nil {
 		t.Fatal(err)
 	}
-	if !catalog.Enabled || len(catalog.Products) != 1 || catalog.Products[0].PayableAmount != 1500 || catalog.Products[0].DiscountRate != 25 {
-		t.Fatalf("limited session should still receive stored VIP pricing: %+v", catalog)
+	if !catalog.Enabled || len(catalog.Products) != 1 || catalog.Products[0].PayableAmount != 1500 || catalog.Products[0].DiscountRate != 25 || catalog.Products[0].VIPLevel != 0 {
+		t.Fatalf("limited session should still receive stored VIP pricing without exposing vip_level: %+v", catalog)
 	}
 	if string(catalog.Membership) != "null" {
 		t.Fatalf("billing membership leaked for limited session: %s", catalog.Membership)
@@ -299,11 +301,16 @@ func TestAdminManualFulfillAndDeleteOrder(t *testing.T) {
 	if err := json.Unmarshal(fulfilled.Body.Bytes(), &paid); err != nil || paid.Status != orderFulfilled || !strings.HasPrefix(paid.ProviderTradeNo, "manual:") {
 		t.Fatalf("manual fulfill: %s %v", fulfilled.Body, err)
 	}
-	postJSON(t, h, "/api/admin/billing/orders/"+order.Order.OutTradeNo+"/fulfill", map[string]any{"trade_no": "again"}, admin, 200)
+	postJSON(t, h, "/api/admin/billing/orders/"+order.Order.OutTradeNo+"/fulfill", map[string]any{"trade_no": "again"}, admin, 409)
 	var n int64
 	s.db.Model(&Entitlement{}).Where("order_id = ?", order.Order.ID).Count(&n)
 	if n != 1 {
 		t.Fatalf("manual fulfill double-granted %d entitlements", n)
+	}
+	var fulfillEvents int64
+	s.db.Model(&Event{}).Where("action = ?", "billing_order_manual_fulfill").Count(&fulfillEvents)
+	if fulfillEvents != 1 {
+		t.Fatalf("repeat manual fulfill wrote %d audit events", fulfillEvents)
 	}
 
 	failed := PayOrder{OutTradeNo: "UXFAIL", UID: 41, ProductID: product.ID, ChannelID: channel.ID, Status: orderFailed,
@@ -341,4 +348,177 @@ func TestAdminBillingMutationsRequireAdmin(t *testing.T) {
 	deleteJSON(t, h, "/api/admin/billing/products/1", cookie, 401)
 	deleteJSON(t, h, "/api/admin/billing/channels/1", nil, 401)
 	postJSON(t, h, "/api/admin/billing/orders/UX/fulfill", map[string]any{}, cookie, 401)
+}
+
+func postNotify(t *testing.T, h http.Handler, order PayOrder, secret, pid string) {
+	t.Helper()
+	notify := url.Values{}
+	notify.Set("pid", pid)
+	notify.Set("trade_no", "T-LATE")
+	notify.Set("out_trade_no", order.OutTradeNo)
+	notify.Set("type", "usdt")
+	notify.Set("name", order.ProductName)
+	notify.Set("money", moneyYuan(order.PayableAmount))
+	notify.Set("trade_status", "TRADE_SUCCESS")
+	notify.Set("sign", epaySign(notify, secret))
+	notify.Set("sign_type", "MD5")
+	req := httptest.NewRequest(http.MethodPost, "/api/pay/notify", bytes.NewBufferString(notify.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 || rec.Body.String() != "success" {
+		t.Fatalf("notify: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestPendingOrderCannotBeDeleted(t *testing.T) {
+	s, h, cookie := billingFixture(t)
+	admin := adminCookie(t, h)
+	product := Product{Kind: productPack, Name: "待支付包", Enabled: true, PriceCents: 700, Currency: "CNY", ExtraTotal: 2, VIPDiscount: true}
+	channel := PayChannel{Name: "pay", APIBase: "https://pay.example", PID: "1", Secret: "k", Method: "alipay", Enabled: true}
+	if err := s.db.Create(&product).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Create(&channel).Error; err != nil {
+		t.Fatal(err)
+	}
+	created := postJSON(t, h, "/api/user/orders", map[string]any{"product_id": product.ID, "channel_id": channel.ID}, cookie, 200)
+	var order struct {
+		Order PayOrder `json:"order"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &order); err != nil {
+		t.Fatal(err)
+	}
+	out := deleteJSON(t, h, "/api/admin/billing/orders/"+order.Order.OutTradeNo, admin, 409)
+	if !bytes.Contains(out.Body.Bytes(), []byte("待支付订单不可删除")) {
+		t.Fatalf("pending delete message: %s", out.Body)
+	}
+	var kept PayOrder
+	if err := s.db.Where("out_trade_no = ?", order.Order.OutTradeNo).First(&kept).Error; err != nil || kept.Status != orderPending {
+		t.Fatalf("pending order was removed: %+v %v", kept, err)
+	}
+}
+
+func TestSoftDeletedExpiredOrderStillFulfills(t *testing.T) {
+	s, h, cookie := billingFixture(t)
+	admin := adminCookie(t, h)
+	s.pay = stubPay{paid: true, amount: 1100}
+	product := Product{Kind: productPack, Name: "迟到包", Enabled: true, PriceCents: 1100, Currency: "CNY", ExtraTotal: 6, VIPDiscount: true}
+	channel := PayChannel{Name: "usdt", APIBase: "https://pay.example", PID: "1001", Secret: "secret-key", Method: "usdt", Enabled: true}
+	if err := s.db.Create(&product).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Create(&channel).Error; err != nil {
+		t.Fatal(err)
+	}
+	created := postJSON(t, h, "/api/user/orders", map[string]any{"product_id": product.ID, "channel_id": channel.ID}, cookie, 200)
+	var first struct {
+		Order PayOrder `json:"order"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &first); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Model(&PayOrder{}).Where("id = ?", first.Order.ID).Updates(map[string]any{
+		"status": orderExpired, "expires_at": time.Now().Add(-time.Minute),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	deleteJSON(t, h, "/api/admin/billing/orders/"+first.Order.OutTradeNo, admin, 200)
+	adminList := getJSON(t, h, "/api/admin/billing/orders", admin, 200)
+	userList := getJSON(t, h, "/api/user/orders", cookie, 200)
+	if bytes.Contains(adminList.Body.Bytes(), []byte(first.Order.OutTradeNo)) || bytes.Contains(userList.Body.Bytes(), []byte(first.Order.OutTradeNo)) {
+		t.Fatal("soft-deleted order still appeared in lists")
+	}
+	var hidden PayOrder
+	if err := s.db.Where("out_trade_no = ?", first.Order.OutTradeNo).First(&hidden).Error; err == nil {
+		t.Fatal("soft-deleted order remained visible to default queries")
+	}
+	postNotify(t, h, first.Order, "secret-key", "1001")
+	if err := s.db.Unscoped().Where("out_trade_no = ?", first.Order.OutTradeNo).First(&hidden).Error; err != nil || hidden.Status != orderFulfilled {
+		t.Fatalf("late notify did not fulfill soft-deleted order: %+v %v", hidden, err)
+	}
+
+	created = postJSON(t, h, "/api/user/orders", map[string]any{"product_id": product.ID, "channel_id": channel.ID}, cookie, 200)
+	var second struct {
+		Order PayOrder `json:"order"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &second); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Model(&PayOrder{}).Where("id = ?", second.Order.ID).Updates(map[string]any{
+		"status": orderExpired, "expires_at": time.Now().Add(-time.Minute),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	deleteJSON(t, h, "/api/admin/billing/orders/"+second.Order.OutTradeNo, admin, 200)
+	if err := s.reconcileOrder(t.Context(), second.Order.OutTradeNo); err != nil {
+		t.Fatal("reconcile missed soft-deleted expired order", err)
+	}
+	var reconciled PayOrder
+	if err := s.db.Unscoped().Where("out_trade_no = ?", second.Order.OutTradeNo).First(&reconciled).Error; err != nil || reconciled.Status != orderFulfilled {
+		t.Fatalf("late reconcile did not fulfill soft-deleted order: %+v %v", reconciled, err)
+	}
+	var n int64
+	s.db.Model(&Entitlement{}).Where("uid = ?", 41).Count(&n)
+	if n != 2 {
+		t.Fatalf("late payments granted %d entitlements", n)
+	}
+}
+
+func TestSoftDeletedChannelStillVerifiesOrders(t *testing.T) {
+	s, h, cookie := billingFixture(t)
+	admin := adminCookie(t, h)
+	s.pay = stubPay{paid: true, amount: 1300}
+	product := Product{Kind: productPack, Name: "通道包", Enabled: true, PriceCents: 1300, Currency: "CNY", ExtraTotal: 8, VIPDiscount: true}
+	channel := PayChannel{Name: "将删通道", APIBase: "https://pay.example", PID: "1001", Secret: "secret-key", Method: "usdt", Enabled: true}
+	keep := PayChannel{Name: "保留通道", APIBase: "https://pay.example", PID: "1002", Secret: "keep-key", Method: "alipay", Enabled: true}
+	if err := s.db.Create(&product).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Create(&channel).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Create(&keep).Error; err != nil {
+		t.Fatal(err)
+	}
+	created := postJSON(t, h, "/api/user/orders", map[string]any{"product_id": product.ID, "channel_id": channel.ID}, cookie, 200)
+	var first struct {
+		Order PayOrder `json:"order"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &first); err != nil {
+		t.Fatal(err)
+	}
+	created = postJSON(t, h, "/api/user/orders", map[string]any{"product_id": product.ID, "channel_id": channel.ID}, cookie, 200)
+	var second struct {
+		Order PayOrder `json:"order"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &second); err != nil {
+		t.Fatal(err)
+	}
+
+	deleteJSON(t, h, "/api/admin/billing/channels/"+strconv.FormatUint(channel.ID, 10), admin, 200)
+	adminChannels := getJSON(t, h, "/api/admin/billing/channels", admin, 200)
+	catalog := getJSON(t, h, "/api/user/billing", cookie, 200)
+	if bytes.Contains(adminChannels.Body.Bytes(), []byte("将删通道")) || bytes.Contains(catalog.Body.Bytes(), []byte("将删通道")) {
+		t.Fatal("soft-deleted channel still appeared in admin or user billing lists")
+	}
+	var hidden PayChannel
+	if err := s.db.First(&hidden, channel.ID).Error; err == nil {
+		t.Fatal("soft-deleted channel remained visible to default queries")
+	}
+	if err := s.db.Unscoped().First(&hidden, channel.ID).Error; err != nil || hidden.Secret != "secret-key" {
+		t.Fatalf("soft-deleted channel lost its secret: %+v %v", hidden, err)
+	}
+	postJSON(t, h, "/api/user/orders", map[string]any{"product_id": product.ID, "channel_id": channel.ID}, cookie, 404)
+
+	postNotify(t, h, first.Order, "secret-key", "1001")
+	if err := s.db.Where("out_trade_no = ?", first.Order.OutTradeNo).First(&first.Order).Error; err != nil || first.Order.Status != orderFulfilled {
+		t.Fatalf("notify failed after channel soft delete: %+v %v", first.Order, err)
+	}
+	if err := s.reconcileOrder(t.Context(), second.Order.OutTradeNo); err != nil {
+		t.Fatal("reconcile failed after channel soft delete", err)
+	}
+	if err := s.db.Where("out_trade_no = ?", second.Order.OutTradeNo).First(&second.Order).Error; err != nil || second.Order.Status != orderFulfilled {
+		t.Fatalf("reconcile did not fulfill after channel soft delete: %+v %v", second.Order, err)
+	}
 }
