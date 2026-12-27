@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -190,7 +191,11 @@ func (s *Service) createOrder(c *gin.Context) {
 	ret := strings.TrimRight(cfg.PublicURL, "/") + "/api/pay/return"
 	payURL, err := s.provider().CheckoutURL(ctx, channel, order, notify, ret, cfg.clientIP(c))
 	if err != nil {
-		problem(c, err)
+		log.Printf("checkout failed for order %s: %v", order.OutTradeNo, err)
+		if failErr := s.db.WithContext(ctx).Model(&PayOrder{}).Where("id = ? AND status = ?", order.ID, orderPending).Update("status", orderFailed).Error; failErr != nil {
+			log.Printf("failed to mark order %s as failed: %v", order.OutTradeNo, failErr)
+		}
+		fail(c, 503, "服务暂时不可用，请稍后重试")
 		return
 	}
 	c.JSON(200, gin.H{"order": order, "pay_url": payURL, "quote": quote})
@@ -603,7 +608,7 @@ func (s *Service) manualFulfill(c *gin.Context) {
 		return
 	}
 	var order PayOrder
-	if err := s.db.WithContext(c.Request.Context()).Where("out_trade_no = ?", outTradeNo).First(&order).Error; err != nil {
+	if err := s.db.WithContext(c.Request.Context()).Unscoped().Where("out_trade_no = ?", outTradeNo).First(&order).Error; err != nil {
 		fail(c, 404, errPayOrder.Error())
 		return
 	}
@@ -616,7 +621,7 @@ func (s *Service) manualFulfill(c *gin.Context) {
 		return
 	}
 	_ = s.db.Create(&Event{UID: order.UID, ActorID: actor, Action: "billing_order_manual_fulfill", Status: 200, Resource: outTradeNo, Detail: tradeNo}).Error
-	_ = s.db.Where("out_trade_no = ?", outTradeNo).First(&order).Error
+	_ = s.db.Unscoped().Where("out_trade_no = ?", outTradeNo).First(&order).Error
 	c.JSON(200, order)
 }
 

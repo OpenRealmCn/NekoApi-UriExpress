@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -54,7 +55,7 @@ type PayChannel struct {
 	PID            string         `gorm:"size:64;not null" json:"pid"`
 	Secret         string         `gorm:"size:255;not null" json:"secret,omitempty"`
 	SecretSet      bool           `gorm:"-" json:"secret_set"`
-	Method         string         `gorm:"size:16;not null" json:"method"`
+	Method         string         `gorm:"size:64;not null" json:"method"`
 	Icon           string         `gorm:"size:255" json:"icon"`
 	Label          string         `gorm:"size:32" json:"label"`
 	Enabled        bool           `gorm:"not null;index" json:"enabled"`
@@ -390,10 +391,8 @@ func (c *PayChannel) validate(requireSecret bool) error {
 	if requireSecret && (c.Secret == "" || len(c.Secret) > 255) {
 		return errors.New("请填写商户密钥。")
 	}
-	switch c.Method {
-	case "alipay", "wxpay", "usdt":
-	default:
-		return errors.New("支付方式仅支持 alipay、wxpay 或 usdt。")
+	if !validPayMethod(c.Method) {
+		return errors.New("支付方式仅支持 alipay、wxpay、qqpay、usdt，或 asset.network 格式。")
 	}
 	if c.TimeoutMinutes < 0 || c.TimeoutMinutes > 10080 {
 		return errors.New("通道超时须为 0–10080 分钟，0 表示跟随全局设置。")
@@ -408,6 +407,16 @@ func (c *PayChannel) validate(requireSecret bool) error {
 		return errors.New("结账方式仅支持 auto、mapi 或 submit。")
 	}
 	return nil
+}
+
+var assetNetworkMethod = regexp.MustCompile(`^[a-z0-9_-]{2,20}\.[a-z0-9-]{2,32}$`)
+
+func validPayMethod(method string) bool {
+	switch method {
+	case "alipay", "wxpay", "usdt", "qqpay":
+		return true
+	}
+	return assetNetworkMethod.MatchString(method)
 }
 
 func snapshotProduct(p Product) string {

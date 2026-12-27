@@ -7,12 +7,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type PaymentProvider interface {
@@ -64,7 +66,9 @@ func epayVerify(values url.Values, secret string) bool {
 func checkoutValues(channel PayChannel, order PayOrder, notifyURL, returnURL, clientIP string) url.Values {
 	values := url.Values{}
 	values.Set("pid", channel.PID)
-	values.Set("type", channel.Method)
+	if payType, ok := checkoutPayType(channel); ok {
+		values.Set("type", payType)
+	}
 	values.Set("out_trade_no", order.OutTradeNo)
 	values.Set("notify_url", notifyURL)
 	values.Set("return_url", returnURL)
@@ -78,6 +82,20 @@ func checkoutValues(channel PayChannel, order PayOrder, notifyURL, returnURL, cl
 	return values
 }
 
+func checkoutPayType(channel PayChannel) (string, bool) {
+	method := strings.TrimSpace(channel.Method)
+	if method == "" {
+		return "", false
+	}
+	// GMPay Edge rejects bare type=usdt. Omitting type opens the unified checkout
+	// so the payer can choose any enabled asset and network. alipay and
+	// asset.network values such as usdt.trc20 are passed through unchanged.
+	if isGMPayEdge(channel) && strings.EqualFold(method, "usdt") {
+		return "", false
+	}
+	return method, true
+}
+
 func useMAPI(channel PayChannel) bool {
 	switch strings.ToLower(strings.TrimSpace(channel.CheckoutMode)) {
 	case "mapi":
@@ -87,6 +105,37 @@ func useMAPI(channel PayChannel) bool {
 	}
 	base := strings.ToLower(channel.APIBase)
 	return strings.Contains(base, "/payments/epay") || strings.Contains(base, "gmpay") || strings.Contains(base, "pay.openrealm.dev")
+}
+
+// isGMPayEdge reports whether this channel should speak GMPay Edge's EPay dialect:
+// mapi.php checkout, signed api.php queries, and optional type omission for USDT.
+func isGMPayEdge(channel PayChannel) bool {
+	return useMAPI(channel)
+}
+
+func sanitizeProviderMsg(msg, secret string) string {
+	msg = strings.TrimSpace(msg)
+	if secret != "" {
+		msg = strings.ReplaceAll(msg, secret, "[redacted]")
+	}
+	msg = strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 {
+			return -1
+		}
+		return r
+	}, msg)
+	if utf8.RuneCountInString(msg) > 160 {
+		msg = string([]rune(msg)[:160])
+	}
+	return msg
+}
+
+func mapiCheckoutError(status int, msg, secret, fallback string) error {
+	msg = sanitizeProviderMsg(msg, secret)
+	if msg == "" {
+		return fmt.Errorf("%s: status %d", fallback, status)
+	}
+	return fmt.Errorf("%s: status %d: %s", fallback, status, msg)
 }
 
 func (p *epayProvider) CheckoutURL(ctx context.Context, channel PayChannel, order PayOrder, notifyURL, returnURL, clientIP string) (string, error) {
@@ -115,14 +164,14 @@ func (p *epayProvider) CheckoutURL(ctx context.Context, channel PayChannel, orde
 		Msg    string `json:"msg"`
 	}
 	if json.Unmarshal(body, &out) != nil {
-		return "", errors.New("invalid mapi response")
+		return "", mapiCheckoutError(resp.StatusCode, "", channel.Secret, "invalid mapi response")
 	}
 	if jsonNumber(out.Code) != 1 || strings.TrimSpace(out.PayURL) == "" {
-		return "", errors.New("mapi checkout failed")
+		return "", mapiCheckoutError(resp.StatusCode, out.Msg, channel.Secret, "mapi checkout failed")
 	}
 	payURL := strings.TrimSpace(out.PayURL)
 	if !strings.HasPrefix(payURL, "https://") && !strings.HasPrefix(payURL, "http://") {
-		return "", errors.New("mapi payurl is invalid")
+		return "", mapiCheckoutError(resp.StatusCode, out.Msg, channel.Secret, "mapi payurl is invalid")
 	}
 	return payURL, nil
 }
@@ -145,8 +194,13 @@ func (p *epayProvider) QueryPaid(ctx context.Context, channel PayChannel, outTra
 	q := url.Values{}
 	q.Set("act", "order")
 	q.Set("pid", channel.PID)
-	q.Set("key", channel.Secret)
 	q.Set("out_trade_no", outTradeNo)
+	if isGMPayEdge(channel) {
+		q.Set("sign", epaySign(q, channel.Secret))
+		q.Set("sign_type", "MD5")
+	} else {
+		q.Set("key", channel.Secret)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(channel.APIBase, "/")+"/api.php?"+q.Encode(), nil)
 	if err != nil {
 		return false, "", 0, err

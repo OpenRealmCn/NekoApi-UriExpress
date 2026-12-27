@@ -308,7 +308,7 @@ export function AdminChannels({ fail }: { fail: (e: Error) => void }) {
   return (
     <Paper className="card" elevation={0}>
       <h3>支付通道</h3>
-        <p>支持国内易支付及 GMPay Edge 等 EPay 兼容接口。密钥只保存，不回显。USDT 通道请选择 usdt。通道超时留 0 则跟随全局分钟数，便于等待链上确认。</p>
+        <p>支持国内易支付及 GMPay Edge 等 EPay 兼容接口。密钥只保存，不回显。USDT 通道请填写 usdt；如需固定币种和网络，可填写 usdt.trc20 这类 asset.network。通道超时留 0 则跟随全局分钟数，便于等待链上确认。</p>
       {error && <Alert severity="error">{error}</Alert>}
       <div className="settings-grid">
         <TextField label="名称" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
@@ -321,16 +321,11 @@ export function AdminChannels({ fail }: { fail: (e: Error) => void }) {
           onChange={(e) => setDraft({ ...draft, secret: e.target.value })}
         />
         <TextField
-          select
           label="方式"
           value={draft.method}
-          onChange={(e) => setDraft({ ...draft, method: e.target.value as Channel['method'] })}
-          slotProps={{ select: { native: true } }}
-        >
-          <option value="alipay">alipay</option>
-          <option value="wxpay">wxpay</option>
-          <option value="usdt">usdt</option>
-        </TextField>
+          onChange={(e) => setDraft({ ...draft, method: e.target.value })}
+          helperText="alipay、wxpay、qqpay、usdt，或 usdt.trc20"
+        />
         <TextField label="显示标签" value={draft.label} onChange={(e) => setDraft({ ...draft, label: e.target.value })} />
         <TextField label="图标 URL" value={draft.icon} onChange={(e) => setDraft({ ...draft, icon: e.target.value })} />
         <TextField type="number" label="排序" value={draft.sort} onChange={(e) => setDraft({ ...draft, sort: Number(e.target.value) })} />
