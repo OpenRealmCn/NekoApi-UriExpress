@@ -201,6 +201,139 @@ func TestTrafficCacheRefreshAndClampAndRetry(t *testing.T) {
 	}
 }
 
+func TestTrafficCacheInvalidatesOnEntitlementChanges(t *testing.T) {
+	s, h, cookie := billingFixture(t)
+	admin := postJSON(t, h, "/api/admin/login", map[string]string{"username": "admin", "password": "password-test"}, nil, 204).Result().Cookies()[0]
+	now := time.Now()
+	load := func() {
+		t.Helper()
+		if err := s.loadTrafficCache(t.Context(), 41, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone := func(step string) {
+		t.Helper()
+		if s.cache.Exists(t.Context(), s.trafficKey(41)).Val() != 0 {
+			t.Fatalf("%s left a stale traffic cache", step)
+		}
+	}
+	paidLeft := func() int64 {
+		t.Helper()
+		n, err := s.cache.HGet(t.Context(), s.trafficKey(41), "paid").Int64()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	seed := Entitlement{UID: 41, Kind: productPack, Name: "种子流量", TrafficTotal: 50, StartsAt: now}
+	if err := s.db.Create(&seed).Error; err != nil {
+		t.Fatal(err)
+	}
+	load()
+	if err := s.applyTraffic(t.Context(), 41, "seed-1", 50, now); err != nil {
+		t.Fatal(err)
+	}
+	if paidLeft() != 0 {
+		t.Fatalf("seed traffic remaining %d", paidLeft())
+	}
+
+	postJSON(t, h, "/api/admin/billing/entitlements", map[string]any{
+		"uid": 41, "action": "grant", "traffic_bytes": 100,
+	}, admin, 200)
+	gone("grant")
+	if err := s.applyTraffic(t.Context(), 41, "grant-1", 40, now); err != nil {
+		t.Fatal("granted traffic was not visible after cache refresh", err)
+	}
+	var granted Entitlement
+	if err := s.db.Where("uid = ? AND name = ?", 41, "手动加量").First(&granted).Error; err != nil || granted.TrafficUsed != 40 {
+		t.Fatalf("grant deduction: %+v %v", granted, err)
+	}
+
+	load()
+	postJSON(t, h, "/api/admin/billing/entitlements", map[string]any{
+		"uid": 41, "action": "adjust", "entitlement_id": granted.ID, "traffic_bytes": 20,
+	}, admin, 200)
+	gone("adjust")
+	load()
+	if paidLeft() != 80 {
+		t.Fatalf("adjusted remaining %d", paidLeft())
+	}
+
+	s.pay = stubPay{paid: true, amount: 1500}
+	pack := Product{Kind: productPack, Name: "流量包", Enabled: true, PriceCents: 1500, Currency: "CNY", TrafficBytes: 70, VIPDiscount: true}
+	channel := PayChannel{Name: "pay", APIBase: "https://pay.example", PID: "1", Secret: "k", Method: "alipay", Enabled: true}
+	if err := s.db.Create(&pack).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Create(&channel).Error; err != nil {
+		t.Fatal(err)
+	}
+	created := postJSON(t, h, "/api/user/orders", map[string]any{"product_id": pack.ID, "channel_id": channel.ID}, cookie, 200)
+	var order struct {
+		Order PayOrder `json:"order"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &order); err != nil {
+		t.Fatal(err)
+	}
+	load()
+	if err := s.fulfillOrder(t.Context(), order.Order.OutTradeNo, "T-PACK", order.Order.PayableAmount); err != nil {
+		t.Fatal(err)
+	}
+	gone("fulfillment")
+	load()
+	if paidLeft() != 150 {
+		t.Fatalf("fulfilled remaining %d", paidLeft())
+	}
+
+	plus := Entitlement{UID: 41, Kind: productSubscription, Name: "Plus", Rank: 1, PaidAmount: 3000, PeriodDays: 30,
+		StartsAt: now.Add(-10 * 24 * time.Hour), TrafficTotal: 30, TrafficUsed: 10}
+	exp := now.Add(20 * 24 * time.Hour)
+	plus.ExpiresAt = &exp
+	if err := s.db.Create(&plus).Error; err != nil {
+		t.Fatal(err)
+	}
+	pro := Product{Kind: productSubscription, Name: "Pro", Rank: 2, Enabled: true, PriceCents: 10000, Currency: "CNY", ValidityDays: 30, TrafficBytes: 200, VIPDiscount: true}
+	if err := s.db.Create(&pro).Error; err != nil {
+		t.Fatal(err)
+	}
+	s.pay = stubPay{paid: true, amount: 0}
+	upgrade := postJSON(t, h, "/api/user/orders", map[string]any{"product_id": pro.ID, "channel_id": channel.ID}, cookie, 200)
+	var up struct {
+		Order     PayOrder `json:"order"`
+		Fulfilled bool     `json:"fulfilled"`
+	}
+	if err := json.Unmarshal(upgrade.Body.Bytes(), &up); err != nil || up.Order.FromEntitlementID != plus.ID {
+		t.Fatalf("upgrade order: %s %v", upgrade.Body, err)
+	}
+	if !up.Fulfilled {
+		s.pay = stubPay{paid: true, amount: up.Order.PayableAmount}
+		load()
+		if err := s.fulfillOrder(t.Context(), up.Order.OutTradeNo, "T-UP", up.Order.PayableAmount); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gone("upgrade")
+	load()
+	if paidLeft() <= 150 {
+		t.Fatalf("upgrade remaining %d", paidLeft())
+	}
+
+	load()
+	beforeRevoke := paidLeft()
+	if err := s.db.First(&granted, granted.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	postJSON(t, h, "/api/admin/billing/entitlements", map[string]any{
+		"uid": 41, "action": "revoke", "entitlement_id": granted.ID,
+	}, admin, 200)
+	gone("revoke")
+	load()
+	if paidLeft() != beforeRevoke-granted.trafficLeft() {
+		t.Fatalf("revoked grant still counted in cache: before %d after %d left %d", beforeRevoke, paidLeft(), granted.trafficLeft())
+	}
+}
+
 func TestMoneyAndQueryPaidHardening(t *testing.T) {
 	if _, err := parseYuan("1.234"); err == nil {
 		t.Fatal("accepted more than 2 decimal places")
