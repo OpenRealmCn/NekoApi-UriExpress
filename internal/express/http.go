@@ -39,7 +39,8 @@ func (s *Service) Handler(assets fs.FS) (http.Handler, error) {
 		}
 		c.Header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'")
 		payCallback := path == "/api/pay/notify" || path == "/api/pay/return"
-		if c.Request.Method == "POST" && !payCallback {
+		mutating := c.Request.Method == "POST" || c.Request.Method == "DELETE"
+		if mutating && !payCallback {
 			if c.GetHeader("X-UriExpress") != "1" || c.ContentType() != "application/json" {
 				fail(c, 403, "请求来源无效")
 				return
@@ -102,10 +103,14 @@ func (s *Service) Handler(assets fs.FS) (http.Handler, error) {
 	a.GET("/events", s.history)
 	a.GET("/billing/products", s.adminProducts)
 	a.POST("/billing/products", s.saveProduct)
+	a.DELETE("/billing/products/:id", s.deleteProduct)
 	a.GET("/billing/channels", s.adminChannels)
 	a.POST("/billing/channels", s.saveChannel)
+	a.DELETE("/billing/channels/:id", s.deleteChannel)
 	a.GET("/billing/orders", s.adminOrders)
 	a.POST("/billing/reconcile", s.adminReconcile)
+	a.POST("/billing/orders/:out_trade_no/fulfill", s.manualFulfill)
+	a.DELETE("/billing/orders/:out_trade_no", s.deleteOrder)
 	a.GET("/billing/settings", s.adminBillingSettings)
 	a.POST("/billing/settings", s.saveBillingSettings)
 	a.GET("/billing/entitlements", s.adminEntitlements)
@@ -165,9 +170,9 @@ func (s *Service) me(c *gin.Context) {
 	}
 	profile := cfg.profile(a, v.CanRead, links)
 	profile.Balance = v.Balance
-	if v.CanRead {
-		if boost, err := s.boostOf(ctx, v.UID, time.Now()); err == nil && (boost.Enabled || len(boost.Items) > 0) {
-			profile.Boost = &boost
+	if boost, err := s.boostOf(ctx, v.UID, time.Now()); err == nil && (boost.Enabled || len(boost.Items) > 0) {
+		profile.Boost = &boost
+		if v.CanRead {
 			profile.Membership = applyBoost(profile.Membership, boost)
 			profile.Links = cfg.linkViews(links, profile.Membership)
 		}

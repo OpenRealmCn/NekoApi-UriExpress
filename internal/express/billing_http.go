@@ -35,7 +35,7 @@ func (s *Service) userBilling(c *gin.Context) {
 	}
 	cfg := s.active.Load()
 	now := time.Now()
-	member := a.membership(cfg.Config, now)
+	member := billingMember(a, cfg.Config, now)
 	boost, err := s.boostOf(ctx, v.UID, now)
 	if err != nil {
 		problem(c, err)
@@ -62,22 +62,29 @@ func (s *Service) userBilling(c *gin.Context) {
 			problem(c, err)
 			return
 		}
+		if !v.CanRead {
+			quote.VIPLevel = 0
+		}
 		offers = append(offers, offer{Product: p, Quote: quote})
 	}
 	publicChannels := make([]PayChannel, 0, len(channels))
 	for _, ch := range channels {
 		publicChannels = append(publicChannels, maskChannel(ch))
 	}
+	var visible *Membership
+	if v.CanRead {
+		visible = applyBoost(member, boost)
+	}
 	c.JSON(200, gin.H{
 		"enabled": s.billingEnabled(), "products": offers, "channels": publicChannels,
-		"boost": boost, "membership": applyBoost(member, boost),
+		"boost": boost, "membership": visible,
 	})
 }
 
 func (s *Service) createOrder(c *gin.Context) {
 	v := c.MustGet("session").(session)
-	if !v.CanRead {
-		fail(c, 403, "请使用有账户额度查询权限的密钥购买加量权益。")
+	if v.UID <= 0 {
+		fail(c, 401, "请重新登录")
 		return
 	}
 	var in struct {
@@ -127,7 +134,7 @@ func (s *Service) createOrder(c *gin.Context) {
 	}
 	cfg := s.active.Load()
 	now := time.Now()
-	member := a.membership(cfg.Config, now)
+	member := billingMember(a, cfg.Config, now)
 	quote, _, err := s.quoteOrder(ctx, v.UID, product, member, now)
 	if err != nil {
 		problem(c, err)
@@ -245,11 +252,11 @@ func (s *Service) payReturn(c *gin.Context) {
 
 func (s *Service) fulfillNotify(c *gin.Context, values url.Values) error {
 	var order PayOrder
-	if err := s.db.WithContext(c.Request.Context()).Where("out_trade_no = ?", values.Get("out_trade_no")).First(&order).Error; err != nil {
+	if err := s.db.WithContext(c.Request.Context()).Unscoped().Where("out_trade_no = ?", values.Get("out_trade_no")).First(&order).Error; err != nil {
 		return errPayOrder
 	}
 	var channel PayChannel
-	if err := s.db.WithContext(c.Request.Context()).First(&channel, order.ChannelID).Error; err != nil {
+	if err := s.db.WithContext(c.Request.Context()).Unscoped().First(&channel, order.ChannelID).Error; err != nil {
 		return errPayChannel
 	}
 	if err := s.provider().VerifyNotify(channel, values); err != nil {
@@ -276,7 +283,7 @@ func (s *Service) fulfillNotify(c *gin.Context, values url.Values) error {
 
 func (s *Service) reconcileOrder(ctx context.Context, outTradeNo string) error {
 	var order PayOrder
-	if err := s.db.WithContext(ctx).Where("out_trade_no = ?", outTradeNo).First(&order).Error; err != nil {
+	if err := s.db.WithContext(ctx).Unscoped().Where("out_trade_no = ?", outTradeNo).First(&order).Error; err != nil {
 		return err
 	}
 	if order.Status == orderFulfilled {
@@ -284,7 +291,7 @@ func (s *Service) reconcileOrder(ctx context.Context, outTradeNo string) error {
 	}
 	s.lazyExpire(ctx, &order, time.Now())
 	var channel PayChannel
-	if err := s.db.WithContext(ctx).First(&channel, order.ChannelID).Error; err != nil {
+	if err := s.db.WithContext(ctx).Unscoped().First(&channel, order.ChannelID).Error; err != nil {
 		return err
 	}
 	paid, tradeNo, amount, err := s.provider().QueryPaid(ctx, channel, outTradeNo)
@@ -303,23 +310,23 @@ func (s *Service) reconcileOrder(ctx context.Context, outTradeNo string) error {
 func (s *Service) fulfillOrder(ctx context.Context, outTradeNo, tradeNo string, paidCents int64) error {
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var order PayOrder
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("out_trade_no = ?", outTradeNo).First(&order).Error; err != nil {
+		if err := tx.Unscoped().Clauses(clause.Locking{Strength: "UPDATE"}).Where("out_trade_no = ?", outTradeNo).First(&order).Error; err != nil {
 			return err
 		}
 		if order.Status == orderFulfilled {
 			return nil
 		}
-		if order.Status != orderPending && order.Status != orderPaid && order.Status != orderExpired {
+		if order.Status != orderPending && order.Status != orderPaid && order.Status != orderExpired && order.Status != orderFailed {
 			return errors.New("order is not payable")
 		}
 		if paidCents != order.PayableAmount {
 			return errPayAmount
 		}
 		now := time.Now()
-		if order.Status == orderPending {
+		if order.Status != orderPaid {
 			order.Status, order.PaidAt = orderPaid, &now
 			order.ProviderTradeNo = tradeNo
-			if err := tx.Model(&order).Updates(map[string]any{"status": orderPaid, "paid_at": now, "provider_trade_no": tradeNo}).Error; err != nil {
+			if err := tx.Unscoped().Model(&order).Updates(map[string]any{"status": orderPaid, "paid_at": now, "provider_trade_no": tradeNo}).Error; err != nil {
 				return err
 			}
 		}
@@ -364,7 +371,7 @@ func (s *Service) fulfillOrder(ctx context.Context, outTradeNo, tradeNo string, 
 				return err
 			}
 		}
-		return tx.Model(&order).Updates(map[string]any{
+		return tx.Unscoped().Model(&order).Updates(map[string]any{
 			"status": orderFulfilled, "fulfilled_at": now, "provider_trade_no": tradeNo, "upgrade_fallback": fallback,
 		}).Error
 	})
@@ -372,7 +379,7 @@ func (s *Service) fulfillOrder(ctx context.Context, outTradeNo, tradeNo string, 
 		return err
 	}
 	var order PayOrder
-	if s.db.WithContext(ctx).Where("out_trade_no = ?", outTradeNo).First(&order).Error == nil {
+	if s.db.WithContext(ctx).Unscoped().Where("out_trade_no = ?", outTradeNo).First(&order).Error == nil {
 		_ = s.cache.Del(ctx, s.trafficKey(order.UID)).Err()
 	}
 	return nil
@@ -467,19 +474,66 @@ func (s *Service) saveChannel(c *gin.Context) {
 			problem(c, err)
 			return
 		}
-		updates := map[string]any{
-			"name": in.Name, "api_base": in.APIBase, "pid": in.PID, "method": in.Method,
-			"icon": in.Icon, "label": in.Label, "enabled": in.Enabled, "sort": in.Sort, "timeout_minutes": in.TimeoutMinutes, "checkout_mode": in.CheckoutMode,
-		}
+		fields := []string{"name", "api_base", "p_id", "method", "icon", "label", "enabled", "sort", "timeout_minutes", "checkout_mode"}
 		if strings.TrimSpace(in.Secret) != "" {
-			updates["secret"] = in.Secret
+			fields = append(fields, "secret")
 		}
-		if err := s.db.WithContext(ctx).Model(&current).Updates(updates).Error; err != nil {
+		if err := s.db.WithContext(ctx).Model(&current).Select(fields).Updates(in).Error; err != nil {
 			problem(c, err)
 			return
 		}
 	}
 	_ = s.db.Create(&Event{ActorID: actor, Action: "billing_channel", Status: 200, Resource: in.Name}).Error
+	s.adminChannels(c)
+}
+
+func (s *Service) deleteProduct(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id == 0 {
+		fail(c, 400, "请选择要删除的商品")
+		return
+	}
+	ctx := c.Request.Context()
+	var product Product
+	if err := s.db.WithContext(ctx).First(&product, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			fail(c, 404, errPayProduct.Error())
+			return
+		}
+		problem(c, err)
+		return
+	}
+	if err := s.db.WithContext(ctx).Delete(&Product{}, id).Error; err != nil {
+		problem(c, err)
+		return
+	}
+	actor := c.MustGet("session").(session).UID
+	_ = s.db.Create(&Event{ActorID: actor, Action: "billing_product_delete", Status: 200, Resource: product.Name}).Error
+	s.adminProducts(c)
+}
+
+func (s *Service) deleteChannel(c *gin.Context) {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil || id == 0 {
+		fail(c, 400, "请选择要删除的支付方式")
+		return
+	}
+	ctx := c.Request.Context()
+	var channel PayChannel
+	if err := s.db.WithContext(ctx).First(&channel, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			fail(c, 404, errPayChannel.Error())
+			return
+		}
+		problem(c, err)
+		return
+	}
+	if err := s.db.WithContext(ctx).Delete(&channel).Error; err != nil {
+		problem(c, err)
+		return
+	}
+	actor := c.MustGet("session").(session).UID
+	_ = s.db.Create(&Event{ActorID: actor, Action: "billing_channel_delete", Status: 200, Resource: channel.Name}).Error
 	s.adminChannels(c)
 }
 
@@ -513,8 +567,82 @@ func (s *Service) adminReconcile(c *gin.Context) {
 		return
 	}
 	var order PayOrder
-	_ = s.db.Where("out_trade_no = ?", in.OutTradeNo).First(&order).Error
+	_ = s.db.Unscoped().Where("out_trade_no = ?", in.OutTradeNo).First(&order).Error
 	c.JSON(200, order)
+}
+
+func (s *Service) manualFulfill(c *gin.Context) {
+	outTradeNo := strings.TrimSpace(c.Param("out_trade_no"))
+	if outTradeNo == "" {
+		fail(c, 400, "请提供订单号")
+		return
+	}
+	var in struct {
+		TradeNo string `json:"trade_no"`
+		Note    string `json:"note"`
+	}
+	raw, err := io.ReadAll(c.Request.Body)
+	if err != nil {
+		fail(c, 400, "补单参数错误")
+		return
+	}
+	if len(bytes.TrimSpace(raw)) > 0 && json.Unmarshal(raw, &in) != nil {
+		fail(c, 400, "补单参数错误")
+		return
+	}
+	actor := c.MustGet("session").(session).UID
+	tradeNo := strings.TrimSpace(in.TradeNo)
+	if tradeNo == "" {
+		tradeNo = strings.TrimSpace(in.Note)
+	}
+	if tradeNo == "" {
+		tradeNo = "manual:" + strconv.FormatInt(actor, 10)
+	}
+	if len(tradeNo) > 64 {
+		fail(c, 400, "支付单号最多 64 字")
+		return
+	}
+	var order PayOrder
+	if err := s.db.WithContext(c.Request.Context()).Where("out_trade_no = ?", outTradeNo).First(&order).Error; err != nil {
+		fail(c, 404, errPayOrder.Error())
+		return
+	}
+	if order.Status == orderFulfilled {
+		fail(c, 409, "该订单已完成发放，无需重复补单")
+		return
+	}
+	if err := s.fulfillOrder(c.Request.Context(), outTradeNo, tradeNo, order.PayableAmount); err != nil {
+		fail(c, 409, "无法完成补单，请稍后重试。")
+		return
+	}
+	_ = s.db.Create(&Event{UID: order.UID, ActorID: actor, Action: "billing_order_manual_fulfill", Status: 200, Resource: outTradeNo, Detail: tradeNo}).Error
+	_ = s.db.Where("out_trade_no = ?", outTradeNo).First(&order).Error
+	c.JSON(200, order)
+}
+
+func (s *Service) deleteOrder(c *gin.Context) {
+	outTradeNo := strings.TrimSpace(c.Param("out_trade_no"))
+	if outTradeNo == "" {
+		fail(c, 400, "请提供订单号")
+		return
+	}
+	ctx := c.Request.Context()
+	var order PayOrder
+	if err := s.db.WithContext(ctx).Where("out_trade_no = ?", outTradeNo).First(&order).Error; err != nil {
+		fail(c, 404, errPayOrder.Error())
+		return
+	}
+	if order.Status == orderPending {
+		fail(c, 409, "待支付订单不可删除，请等待超时或确认状态后再操作")
+		return
+	}
+	if err := s.db.WithContext(ctx).Delete(&order).Error; err != nil {
+		problem(c, err)
+		return
+	}
+	actor := c.MustGet("session").(session).UID
+	_ = s.db.Create(&Event{UID: order.UID, ActorID: actor, Action: "billing_order_delete", Status: 200, Resource: outTradeNo}).Error
+	c.JSON(200, gin.H{"deleted": true, "out_trade_no": outTradeNo})
 }
 
 func (s *Service) adminBillingSettings(c *gin.Context) {

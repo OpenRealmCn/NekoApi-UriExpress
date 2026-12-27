@@ -48,47 +48,49 @@ type Product struct {
 }
 
 type PayChannel struct {
-	ID             uint64    `json:"id"`
-	Name           string    `gorm:"size:64;not null" json:"name"`
-	APIBase        string    `gorm:"size:255;not null" json:"api_base"`
-	PID            string    `gorm:"size:64;not null" json:"pid"`
-	Secret         string    `gorm:"size:255;not null" json:"secret,omitempty"`
-	SecretSet      bool      `gorm:"-" json:"secret_set"`
-	Method         string    `gorm:"size:16;not null" json:"method"`
-	Icon           string    `gorm:"size:255" json:"icon"`
-	Label          string    `gorm:"size:32" json:"label"`
-	Enabled        bool      `gorm:"not null;index" json:"enabled"`
-	Sort           int       `gorm:"not null;default:0;index" json:"sort"`
-	TimeoutMinutes int       `gorm:"not null;default:0" json:"timeout_minutes"`
-	CheckoutMode   string    `gorm:"size:16;not null;default:auto" json:"checkout_mode"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID             uint64         `json:"id"`
+	Name           string         `gorm:"size:64;not null" json:"name"`
+	APIBase        string         `gorm:"size:255;not null" json:"api_base"`
+	PID            string         `gorm:"size:64;not null" json:"pid"`
+	Secret         string         `gorm:"size:255;not null" json:"secret,omitempty"`
+	SecretSet      bool           `gorm:"-" json:"secret_set"`
+	Method         string         `gorm:"size:16;not null" json:"method"`
+	Icon           string         `gorm:"size:255" json:"icon"`
+	Label          string         `gorm:"size:32" json:"label"`
+	Enabled        bool           `gorm:"not null;index" json:"enabled"`
+	Sort           int            `gorm:"not null;default:0;index" json:"sort"`
+	TimeoutMinutes int            `gorm:"not null;default:0" json:"timeout_minutes"`
+	CheckoutMode   string         `gorm:"size:16;not null;default:auto" json:"checkout_mode"`
+	CreatedAt      time.Time      `json:"created_at"`
+	UpdatedAt      time.Time      `json:"updated_at"`
+	DeletedAt      gorm.DeletedAt `gorm:"index" json:"-"`
 }
 
 type PayOrder struct {
-	ID                uint64     `json:"id"`
-	OutTradeNo        string     `gorm:"size:64;not null;uniqueIndex" json:"out_trade_no"`
-	UID               int64      `gorm:"not null;index" json:"uid"`
-	ProductID         uint64     `gorm:"not null;index" json:"product_id"`
-	ChannelID         uint64     `gorm:"not null;index" json:"channel_id"`
-	Status            string     `gorm:"size:16;not null;index" json:"status"`
-	OriginalAmount    int64      `gorm:"not null" json:"original_amount"`
-	VIPLevel          int        `gorm:"not null" json:"vip_level"`
-	DiscountRate      int        `gorm:"not null" json:"discount_rate"`
-	VIPDiscountRate   int        `gorm:"not null;default:0" json:"vip_discount_rate"`
-	UpgradeCredit     int64      `gorm:"not null;default:0" json:"upgrade_credit"`
-	FromEntitlementID uint64     `gorm:"not null;default:0" json:"from_entitlement_id"`
-	UpgradeFallback   bool       `gorm:"not null;default:false" json:"upgrade_fallback"`
-	PayableAmount     int64      `gorm:"not null" json:"payable_amount"`
-	Currency          string     `gorm:"size:8;not null" json:"currency"`
-	ProviderTradeNo   string     `gorm:"size:64" json:"provider_trade_no"`
-	ProductName       string     `gorm:"size:64" json:"product_name"`
-	ProductKind       string     `gorm:"size:16" json:"product_kind"`
-	Snapshot          string     `gorm:"type:text" json:"-"`
-	CreatedAt         time.Time  `json:"created_at"`
-	PaidAt            *time.Time `json:"paid_at"`
-	FulfilledAt       *time.Time `json:"fulfilled_at"`
-	ExpiresAt         time.Time  `gorm:"index" json:"expires_at"`
+	ID                uint64         `json:"id"`
+	OutTradeNo        string         `gorm:"size:64;not null;uniqueIndex" json:"out_trade_no"`
+	UID               int64          `gorm:"not null;index" json:"uid"`
+	ProductID         uint64         `gorm:"not null;index" json:"product_id"`
+	ChannelID         uint64         `gorm:"not null;index" json:"channel_id"`
+	Status            string         `gorm:"size:16;not null;index" json:"status"`
+	OriginalAmount    int64          `gorm:"not null" json:"original_amount"`
+	VIPLevel          int            `gorm:"not null" json:"vip_level"`
+	DiscountRate      int            `gorm:"not null" json:"discount_rate"`
+	VIPDiscountRate   int            `gorm:"not null;default:0" json:"vip_discount_rate"`
+	UpgradeCredit     int64          `gorm:"not null;default:0" json:"upgrade_credit"`
+	FromEntitlementID uint64         `gorm:"not null;default:0" json:"from_entitlement_id"`
+	UpgradeFallback   bool           `gorm:"not null;default:false" json:"upgrade_fallback"`
+	PayableAmount     int64          `gorm:"not null" json:"payable_amount"`
+	Currency          string         `gorm:"size:8;not null" json:"currency"`
+	ProviderTradeNo   string         `gorm:"size:64" json:"provider_trade_no"`
+	ProductName       string         `gorm:"size:64" json:"product_name"`
+	ProductKind       string         `gorm:"size:16" json:"product_kind"`
+	Snapshot          string         `gorm:"type:text" json:"-"`
+	CreatedAt         time.Time      `json:"created_at"`
+	PaidAt            *time.Time     `json:"paid_at"`
+	FulfilledAt       *time.Time     `json:"fulfilled_at"`
+	ExpiresAt         time.Time      `gorm:"index" json:"expires_at"`
+	DeletedAt         gorm.DeletedAt `gorm:"index" json:"-"`
 }
 
 type Entitlement struct {
@@ -228,6 +230,15 @@ func (s *Service) billingEnabled() bool {
 	var n int64
 	s.db.Model(&PayChannel{}).Where("enabled = ?", true).Count(&n)
 	return n > 0
+}
+
+// VIP quotes use the stored account usage. Sessions without a recorded usage
+// value are billed at full price so a missing quota lookup cannot invent a tier.
+func billingMember(a Account, cfg Config, now time.Time) *Membership {
+	if a.Used == nil {
+		return nil
+	}
+	return a.membership(cfg, now)
 }
 
 func quotePrice(original int64, vipLevel, discount int, apply bool) Quote {

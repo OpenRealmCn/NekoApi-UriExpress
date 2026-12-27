@@ -237,11 +237,12 @@ export class Failure extends Error {
     super(message)
   }
 }
-export async function api<T>(path: string, data?: unknown): Promise<T> {
+export async function api<T>(path: string, data?: unknown, method?: 'GET' | 'POST' | 'DELETE'): Promise<T> {
+  const verb = method ?? (data === undefined ? 'GET' : 'POST')
   const response = await fetch('/api/' + path, {
-    method: data === undefined ? 'GET' : 'POST',
+    method: verb,
     headers: { 'Content-Type': 'application/json', 'X-UriExpress': '1' },
-    body: JSON.stringify(data),
+    body: verb === 'GET' ? undefined : JSON.stringify(data ?? {}),
     cache: 'no-store',
   }).catch(() => {
     throw new Failure(0, '网络连接失败，请检查网络后重试。')

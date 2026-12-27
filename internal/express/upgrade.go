@@ -71,7 +71,7 @@ func (s *Service) expirePending(ctx context.Context, now time.Time) error {
 
 func (s *Service) lazyExpire(ctx context.Context, order *PayOrder, now time.Time) {
 	if order.Status == orderPending && !order.ExpiresAt.After(now) {
-		_ = s.db.WithContext(ctx).Model(&PayOrder{}).Where("out_trade_no = ? AND status = ?", order.OutTradeNo, orderPending).
+		_ = s.db.WithContext(ctx).Unscoped().Model(&PayOrder{}).Where("out_trade_no = ? AND status = ?", order.OutTradeNo, orderPending).
 			Update("status", orderExpired).Error
 		order.Status = orderExpired
 	}
