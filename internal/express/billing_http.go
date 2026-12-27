@@ -133,6 +133,19 @@ func (s *Service) createOrder(c *gin.Context) {
 		problem(c, err)
 		return
 	}
+	if quote.FromEntitlementID > 0 {
+		var pending int64
+		if err := s.db.WithContext(ctx).Model(&PayOrder{}).
+			Where("from_entitlement_id = ? AND status IN ?", quote.FromEntitlementID, []string{orderPending, orderPaid}).
+			Count(&pending).Error; err != nil {
+			problem(c, err)
+			return
+		}
+		if pending > 0 {
+			fail(c, 409, "已有进行中的升级订单，请完成支付或等待订单关闭。")
+			return
+		}
+	}
 	order := PayOrder{
 		OutTradeNo: "UX" + now.UTC().Format("20060102150405") + token(8),
 		UID:        v.UID, ProductID: product.ID, ChannelID: channel.ID, Status: orderPending,
@@ -231,18 +244,16 @@ func (s *Service) fulfillNotify(c *gin.Context, values url.Values) error {
 	if err := s.provider().VerifyNotify(channel, values); err != nil {
 		return err
 	}
-	if money := values.Get("money"); money != "" {
-		cents, err := parseYuan(money)
-		if err != nil || cents != order.PayableAmount {
-			return errPayAmount
-		}
+	cents, err := parseYuan(values.Get("money"))
+	if err != nil || cents != order.PayableAmount {
+		return errPayAmount
 	}
 	paid, tradeNo, amount, err := s.provider().QueryPaid(c.Request.Context(), channel, order.OutTradeNo)
 	if err == nil {
 		if !paid {
 			return errors.New("provider has not confirmed payment")
 		}
-		if amount > 0 && amount != order.PayableAmount {
+		if amount != order.PayableAmount {
 			return errPayAmount
 		}
 		if tradeNo != "" {
@@ -272,14 +283,14 @@ func (s *Service) reconcileOrder(ctx context.Context, outTradeNo string) error {
 	if !paid {
 		return errors.New("provider has not confirmed payment")
 	}
-	if amount > 0 && amount != order.PayableAmount {
+	if amount != order.PayableAmount {
 		return errPayAmount
 	}
 	return s.fulfillOrder(ctx, outTradeNo, tradeNo, order.PayableAmount)
 }
 
 func (s *Service) fulfillOrder(ctx context.Context, outTradeNo, tradeNo string, paidCents int64) error {
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var order PayOrder
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("out_trade_no = ?", outTradeNo).First(&order).Error; err != nil {
 			return err
@@ -290,7 +301,7 @@ func (s *Service) fulfillOrder(ctx context.Context, outTradeNo, tradeNo string, 
 		if order.Status != orderPending && order.Status != orderPaid && order.Status != orderExpired {
 			return errors.New("order is not payable")
 		}
-		if paidCents > 0 && paidCents != order.PayableAmount {
+		if paidCents != order.PayableAmount {
 			return errPayAmount
 		}
 		now := time.Now()
@@ -327,6 +338,9 @@ func (s *Service) fulfillOrder(ctx context.Context, outTradeNo, tradeNo string, 
 				if err != nil {
 					return err
 				}
+				if from.UID != order.UID || from.Superseded || from.Revoked || !from.live(now) {
+					return errors.New("upgrade source is no longer valid")
+				}
 				if err := applyUpgradeGrant(tx, &granted, &from); err != nil {
 					return err
 				}
@@ -334,6 +348,14 @@ func (s *Service) fulfillOrder(ctx context.Context, outTradeNo, tradeNo string, 
 		}
 		return tx.Model(&order).Updates(map[string]any{"status": orderFulfilled, "fulfilled_at": now, "provider_trade_no": tradeNo}).Error
 	})
+	if err != nil {
+		return err
+	}
+	var order PayOrder
+	if s.db.WithContext(ctx).Where("out_trade_no = ?", outTradeNo).First(&order).Error == nil {
+		_ = s.cache.Del(ctx, s.trafficKey(order.UID)).Err()
+	}
+	return nil
 }
 
 func (s *Service) adminProducts(c *gin.Context) {
@@ -351,6 +373,9 @@ func (s *Service) saveProduct(c *gin.Context) {
 	if err != nil || json.Unmarshal(raw, &in) != nil {
 		fail(c, 400, "商品格式错误")
 		return
+	}
+	if in.ID == 0 && !bytes.Contains(raw, []byte(`"enabled"`)) {
+		in.Enabled = true
 	}
 	if !bytes.Contains(raw, []byte(`"vip_discount"`)) {
 		in.VIPDiscount = true

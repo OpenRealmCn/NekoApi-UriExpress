@@ -32,7 +32,7 @@ def save(**changes):
 info = json.load(client.open(root + "/api/admin/settings"))
 values = info["values"]
 values["tiers"].append({"minimum": public["minimum"] + 1, "rpm": 300, "daily_limit": 10000,
-                        "link_limit": 3, "custom_limit": 2, "discount": 0})
+                        "link_limit": 3, "custom_limit": 2})
 applied = save(revision=info["revision"], values=values)
 assert json.load(client.open(root + "/api/config"))["tiers"] == values["tiers"]
 restored = save(revision=applied["revision"], restore=True)

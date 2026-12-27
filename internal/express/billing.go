@@ -30,7 +30,7 @@ type Product struct {
 	Description  string    `gorm:"size:512" json:"description"`
 	Badge        string    `gorm:"size:32" json:"badge"`
 	Highlight    bool      `json:"highlight"`
-	Enabled      bool      `gorm:"not null;default:true;index" json:"enabled"`
+	Enabled      bool      `gorm:"not null;index" json:"enabled"`
 	Sort         int       `gorm:"not null;default:0;index" json:"sort"`
 	PriceCents   int64     `gorm:"not null" json:"price_cents"`
 	Currency     string    `gorm:"size:8;not null;default:CNY" json:"currency"`
@@ -42,7 +42,7 @@ type Product struct {
 	BoostLinks   int       `json:"boost_links"`
 	BoostCustom  int       `json:"boost_custom"`
 	Rank         int       `gorm:"column:tier_rank;not null;default:0;index" json:"rank"`
-	VIPDiscount  bool      `gorm:"not null;default:true" json:"vip_discount"`
+	VIPDiscount  bool      `gorm:"not null" json:"vip_discount"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
@@ -57,7 +57,7 @@ type PayChannel struct {
 	Method         string    `gorm:"size:16;not null" json:"method"`
 	Icon           string    `gorm:"size:255" json:"icon"`
 	Label          string    `gorm:"size:32" json:"label"`
-	Enabled        bool      `gorm:"not null;default:true;index" json:"enabled"`
+	Enabled        bool      `gorm:"not null;index" json:"enabled"`
 	Sort           int       `gorm:"not null;default:0;index" json:"sort"`
 	TimeoutMinutes int       `gorm:"not null;default:0" json:"timeout_minutes"`
 	CreatedAt      time.Time `json:"created_at"`
@@ -307,11 +307,13 @@ func parseYuan(raw string) (int64, error) {
 			return 0, errors.New("invalid amount")
 		}
 		n += int64(frac[0]-'0') * 10
-	default:
+	case 2:
 		if frac[0] < '0' || frac[0] > '9' || frac[1] < '0' || frac[1] > '9' {
 			return 0, errors.New("invalid amount")
 		}
 		n += int64(frac[0]-'0')*10 + int64(frac[1]-'0')
+	default:
+		return 0, errors.New("invalid amount")
 	}
 	if neg {
 		n = -n
@@ -319,7 +321,7 @@ func parseYuan(raw string) (int64, error) {
 	return n, nil
 }
 
-func (p Product) validate() error {
+func (p *Product) validate() error {
 	p.Name, p.Description, p.Badge = strings.TrimSpace(p.Name), strings.TrimSpace(p.Description), strings.TrimSpace(p.Badge)
 	p.Currency = strings.ToUpper(strings.TrimSpace(p.Currency))
 	if p.Kind != productSubscription && p.Kind != productPack {
@@ -359,7 +361,7 @@ func (p Product) validate() error {
 	return nil
 }
 
-func (c PayChannel) validate(requireSecret bool) error {
+func (c *PayChannel) validate(requireSecret bool) error {
 	c.Name, c.APIBase, c.PID = strings.TrimSpace(c.Name), strings.TrimRight(strings.TrimSpace(c.APIBase), "/"), strings.TrimSpace(c.PID)
 	c.Method, c.Label, c.Icon = strings.ToLower(strings.TrimSpace(c.Method)), strings.TrimSpace(c.Label), strings.TrimSpace(c.Icon)
 	if c.Name == "" || utf8.RuneCountInString(c.Name) > 32 {

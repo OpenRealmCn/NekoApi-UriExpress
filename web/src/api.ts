@@ -4,7 +4,7 @@ export type Tier = {
   daily_limit: number
   link_limit: number
   custom_limit: number
-  discount: number
+  discount?: number
 }
 export type ForwardRule = {
   path: '/v1' | '/v2' | '/api'

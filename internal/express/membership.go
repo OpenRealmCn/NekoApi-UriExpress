@@ -12,7 +12,7 @@ type Tier struct {
 	Daily       int64 `yaml:"daily_request_limit" json:"daily_limit"`
 	LinkLimit   int   `yaml:"link_limit" json:"link_limit"`
 	CustomLimit int   `yaml:"custom_limit" json:"custom_limit"`
-	Discount    int   `yaml:"discount" json:"discount"` // percent off paid boosts; 0 = full price
+	Discount    int   `yaml:"discount" json:"discount,omitempty"` // percent off paid boosts; 0 = full price
 }
 
 func (c Config) tiers() []Tier {

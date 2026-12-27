@@ -118,8 +118,11 @@ func (p *epayProvider) QueryPaid(ctx context.Context, channel PayChannel, outTra
 	if json.Unmarshal(body, &out) != nil {
 		return false, "", 0, errors.New("invalid provider response")
 	}
-	amount, _ := parseYuan(out.Money)
-	return jsonNumber(out.Status) == 1, out.TradeNo, amount, nil
+	amount, err := parseYuan(out.Money)
+	if err != nil {
+		return false, "", 0, err
+	}
+	return jsonNumber(out.Code) == 1 && jsonNumber(out.Status) == 1, out.TradeNo, amount, nil
 }
 
 func jsonNumber(v any) int {

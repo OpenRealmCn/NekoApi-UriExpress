@@ -287,14 +287,30 @@ func (s *Service) authorize(c *gin.Context) {
 			var current Account
 			if err := db.Where("uid = ?", a.UID).First(&current).Error; err == nil {
 				_, day := windows(now)
-				if current.DayWindow == day && current.DayCount >= membership.Daily {
-					ok, payErr := s.consumePaidRequest(ctx, a.UID, now)
+				minute, _ := windows(now)
+				pathMinute, pathDay := current.pathCounts(rule.Path, now)
+				rpmRoom := membership.RPM == 0 || current.MinuteWindow != minute || current.MinuteCount < int64(membership.RPM)
+				pathRPMRoom := rule.RPM == 0 || current.MinuteWindow != minute || pathMinute < int64(rule.RPM)
+				pathDailyRoom := rule.Daily == 0 || current.DayWindow != day || pathDay < rule.Daily
+				if current.DayWindow == day && current.DayCount >= membership.Daily && rpmRoom && pathRPMRoom && pathDailyRoom {
+					paidMember := *membership
+					paidMember.Daily = 0
+					paidRetry, payErr := s.consume(ctx, a, &paidMember, now, rule)
 					if payErr != nil {
 						problem(c, payErr)
 						return
 					}
-					if ok {
-						retry = 0
+					if paidRetry == 0 {
+						ok, payErr := s.consumePaidRequest(ctx, a.UID, now)
+						if payErr != nil {
+							problem(c, payErr)
+							return
+						}
+						if ok {
+							retry = 0
+						}
+					} else {
+						retry = paidRetry
 					}
 				}
 			}

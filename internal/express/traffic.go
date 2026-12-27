@@ -36,9 +36,13 @@ if freeCap <= 0 and paid <= 0 and redis.call('HGET', KEYS[1], 'limited') ~= '1' 
   redis.call('HINCRBY', KEYS[1], 'bytes', need)
   return need
 end
-if leftFree + paid < need then
+local available = leftFree + paid
+if available <= 0 then
   redis.call('DEL', KEYS[2])
   return -1
+end
+if available < need then
+  need = available
 end
 local takeFree = math.min(leftFree, need)
 local takePaid = need - takeFree
@@ -95,6 +99,10 @@ func (s *Service) applyTraffic(ctx context.Context, uid int64, requestID string,
 	if requestID == "" {
 		requestID = token(16)
 	}
+	if err := s.persistTraffic(ctx, uid, requestID, nbytes, now); err != nil {
+		_ = s.cache.Del(ctx, s.seenKey(requestID)).Err()
+		return err
+	}
 	if err := s.cache.HGet(ctx, s.trafficKey(uid), "bytes").Err(); err == redis.Nil {
 		if err := s.loadTrafficCache(ctx, uid, now); err != nil {
 			return err
@@ -106,13 +114,10 @@ func (s *Service) applyTraffic(ctx context.Context, uid int64, requestID string,
 	if err != nil {
 		return err
 	}
-	if n == 0 {
-		return nil
-	}
 	if n < 0 {
 		return errTraffic
 	}
-	return s.persistTraffic(ctx, uid, requestID, nbytes, now)
+	return nil
 }
 
 func (s *Service) persistTraffic(ctx context.Context, uid int64, requestID string, nbytes int64, now time.Time) error {
@@ -140,17 +145,13 @@ func (s *Service) persistTraffic(ctx context.Context, uid int64, requestID strin
 			usage.FreeUsed, usage.FreeDay = 0, day
 		}
 		remain := nbytes
+		billed := int64(0)
+		limited := settings.FreeTrafficBytes > 0
 		if settings.FreeTrafficBytes > 0 {
 			take := min(remain, max(0, settings.FreeTrafficBytes-usage.FreeUsed))
 			usage.FreeUsed += take
 			remain -= take
-		}
-		usage.BytesUsed += nbytes
-		if err := tx.Save(&usage).Error; err != nil {
-			return err
-		}
-		if remain <= 0 {
-			return nil
+			billed += take
 		}
 		var list []Entitlement
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
@@ -160,8 +161,11 @@ func (s *Service) persistTraffic(ctx context.Context, uid int64, requestID strin
 			return err
 		}
 		for i := range list {
+			if list[i].TrafficTotal > 0 {
+				limited = true
+			}
 			if remain <= 0 {
-				break
+				continue
 			}
 			if !list[i].live(now) {
 				continue
@@ -172,11 +176,21 @@ func (s *Service) persistTraffic(ctx context.Context, uid int64, requestID strin
 			}
 			list[i].TrafficUsed += take
 			remain -= take
+			billed += take
 			if err := tx.Model(&list[i]).Update("traffic_used", list[i].TrafficUsed).Error; err != nil {
 				return err
 			}
 		}
-		return nil
+		if !limited {
+			billed = nbytes
+		}
+		usage.BytesUsed += billed
+		if billed != nbytes {
+			if err := tx.Model(&rec).Update("bytes", billed).Error; err != nil {
+				return err
+			}
+		}
+		return tx.Save(&usage).Error
 	})
 }
 
