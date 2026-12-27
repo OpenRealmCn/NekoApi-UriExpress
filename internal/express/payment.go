@@ -16,7 +16,7 @@ import (
 )
 
 type PaymentProvider interface {
-	CheckoutURL(channel PayChannel, order PayOrder, notifyURL, returnURL string) (string, error)
+	CheckoutURL(ctx context.Context, channel PayChannel, order PayOrder, notifyURL, returnURL, clientIP string) (string, error)
 	VerifyNotify(channel PayChannel, values url.Values) error
 	QueryPaid(ctx context.Context, channel PayChannel, outTradeNo string) (paid bool, tradeNo string, amountCents int64, err error)
 }
@@ -61,7 +61,7 @@ func epayVerify(values url.Values, secret string) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
-func (p *epayProvider) CheckoutURL(channel PayChannel, order PayOrder, notifyURL, returnURL string) (string, error) {
+func checkoutValues(channel PayChannel, order PayOrder, notifyURL, returnURL, clientIP string) url.Values {
 	values := url.Values{}
 	values.Set("pid", channel.PID)
 	values.Set("type", channel.Method)
@@ -70,10 +70,61 @@ func (p *epayProvider) CheckoutURL(channel PayChannel, order PayOrder, notifyURL
 	values.Set("return_url", returnURL)
 	values.Set("name", order.ProductName)
 	values.Set("money", moneyYuan(order.PayableAmount))
+	if clientIP != "" {
+		values.Set("clientip", clientIP)
+	}
 	values.Set("sign", epaySign(values, channel.Secret))
 	values.Set("sign_type", "MD5")
+	return values
+}
+
+func useMAPI(channel PayChannel) bool {
+	switch strings.ToLower(strings.TrimSpace(channel.CheckoutMode)) {
+	case "mapi":
+		return true
+	case "submit":
+		return false
+	}
+	base := strings.ToLower(channel.APIBase)
+	return strings.Contains(base, "/payments/epay") || strings.Contains(base, "gmpay") || strings.Contains(base, "pay.openrealm.dev")
+}
+
+func (p *epayProvider) CheckoutURL(ctx context.Context, channel PayChannel, order PayOrder, notifyURL, returnURL, clientIP string) (string, error) {
+	values := checkoutValues(channel, order, notifyURL, returnURL, clientIP)
 	base := strings.TrimRight(channel.APIBase, "/")
-	return base + "/submit.php?" + values.Encode(), nil
+	if !useMAPI(channel) {
+		return base + "/submit.php?" + values.Encode(), nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/mapi.php", strings.NewReader(values.Encode()))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Code   any    `json:"code"`
+		PayURL string `json:"payurl"`
+		Msg    string `json:"msg"`
+	}
+	if json.Unmarshal(body, &out) != nil {
+		return "", errors.New("invalid mapi response")
+	}
+	if jsonNumber(out.Code) != 1 || strings.TrimSpace(out.PayURL) == "" {
+		return "", errors.New("mapi checkout failed")
+	}
+	payURL := strings.TrimSpace(out.PayURL)
+	if !strings.HasPrefix(payURL, "https://") && !strings.HasPrefix(payURL, "http://") {
+		return "", errors.New("mapi payurl is invalid")
+	}
+	return payURL, nil
 }
 
 func (p *epayProvider) VerifyNotify(channel PayChannel, values url.Values) error {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -242,6 +243,40 @@ func TestMoneyAndQueryPaidHardening(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Body.String() != "fail" {
 		t.Fatal("missing money must fail closed")
+	}
+}
+
+func TestMAPICheckoutUsesPayURL(t *testing.T) {
+	var got url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mapi.php" || r.Method != http.MethodPost {
+			t.Errorf("unexpected mapi request %s %s", r.Method, r.URL.Path)
+		}
+		_ = r.ParseForm()
+		got = r.Form
+		if r.Form.Get("sign_type") != "MD5" || !epayVerify(r.Form, "edge-secret") {
+			t.Errorf("mapi signature rejected: %v", r.Form)
+		}
+		_, _ = w.Write([]byte(`{"code":1,"payurl":"https://pay.openrealm.dev/checkout/abc"}`))
+	}))
+	defer server.Close()
+	channel := PayChannel{APIBase: server.URL, PID: "1001", Secret: "edge-secret", Method: "usdt", CheckoutMode: "mapi"}
+	order := PayOrder{OutTradeNo: "UXMAPI", ProductName: "Pro", PayableAmount: 1500}
+	payURL, err := newEPay().CheckoutURL(t.Context(), channel, order, "https://fast.example/api/pay/notify", "https://fast.example/api/pay/return", "203.0.113.9")
+	if err != nil || payURL != "https://pay.openrealm.dev/checkout/abc" {
+		t.Fatalf("mapi payurl: %q %v", payURL, err)
+	}
+	if got.Get("clientip") != "203.0.113.9" || got.Get("out_trade_no") != "UXMAPI" {
+		t.Fatalf("mapi form: %v", got)
+	}
+	classic := PayChannel{APIBase: "https://pay.example", CheckoutMode: "submit"}
+	submit, err := newEPay().CheckoutURL(t.Context(), classic, order, "https://n", "https://r", "")
+	if err != nil || !strings.HasPrefix(submit, "https://pay.example/submit.php?") {
+		t.Fatalf("classic submit url: %s %v", submit, err)
+	}
+	auto := PayChannel{APIBase: "https://pay.openrealm.dev/payments/epay/v1/order/create-transaction", CheckoutMode: "auto"}
+	if !useMAPI(auto) {
+		t.Fatal("GMPay Edge base should auto-detect mapi")
 	}
 }
 

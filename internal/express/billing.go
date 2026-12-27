@@ -60,6 +60,7 @@ type PayChannel struct {
 	Enabled        bool      `gorm:"not null;index" json:"enabled"`
 	Sort           int       `gorm:"not null;default:0;index" json:"sort"`
 	TimeoutMinutes int       `gorm:"not null;default:0" json:"timeout_minutes"`
+	CheckoutMode   string    `gorm:"size:16;not null;default:auto" json:"checkout_mode"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
 }
@@ -383,6 +384,15 @@ func (c *PayChannel) validate(requireSecret bool) error {
 	}
 	if c.TimeoutMinutes < 0 || c.TimeoutMinutes > 10080 {
 		return errors.New("通道超时须为 0–10080 分钟，0 表示跟随全局设置。")
+	}
+	c.CheckoutMode = strings.ToLower(strings.TrimSpace(c.CheckoutMode))
+	if c.CheckoutMode == "" {
+		c.CheckoutMode = "auto"
+	}
+	switch c.CheckoutMode {
+	case "auto", "mapi", "submit":
+	default:
+		return errors.New("结账方式仅支持 auto、mapi 或 submit。")
 	}
 	return nil
 }

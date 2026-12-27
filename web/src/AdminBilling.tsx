@@ -55,6 +55,7 @@ const emptyChannel: Channel = {
   enabled: true,
   sort: 0,
   timeout_minutes: 0,
+  checkout_mode: 'auto',
 }
 
 export function AdminProducts({ fail }: { fail: (e: Error) => void }) {
@@ -262,6 +263,17 @@ export function AdminChannels({ fail }: { fail: (e: Error) => void }) {
           value={draft.timeout_minutes}
           onChange={(e) => setDraft({ ...draft, timeout_minutes: Number(e.target.value) })}
         />
+        <TextField
+          select
+          label="结账方式"
+          value={draft.checkout_mode || 'auto'}
+          onChange={(e) => setDraft({ ...draft, checkout_mode: e.target.value as Channel['checkout_mode'] })}
+          slotProps={{ select: { native: true } }}
+        >
+          <option value="auto">自动识别</option>
+          <option value="mapi">mapi.php</option>
+          <option value="submit">submit.php</option>
+        </TextField>
       </div>
       <FormControlLabel control={<Switch checked={draft.enabled} onChange={(_, enabled) => setDraft({ ...draft, enabled })} />} label="启用" />
       <div className="settings-actions">

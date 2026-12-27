@@ -170,7 +170,7 @@ func (s *Service) createOrder(c *gin.Context) {
 	}
 	notify := strings.TrimRight(cfg.PublicURL, "/") + "/api/pay/notify"
 	ret := strings.TrimRight(cfg.PublicURL, "/") + "/api/pay/return"
-	payURL, err := s.provider().CheckoutURL(channel, order, notify, ret)
+	payURL, err := s.provider().CheckoutURL(ctx, channel, order, notify, ret, cfg.clientIP(c))
 	if err != nil {
 		problem(c, err)
 		return
@@ -449,7 +449,7 @@ func (s *Service) saveChannel(c *gin.Context) {
 		}
 		updates := map[string]any{
 			"name": in.Name, "api_base": in.APIBase, "pid": in.PID, "method": in.Method,
-			"icon": in.Icon, "label": in.Label, "enabled": in.Enabled, "sort": in.Sort, "timeout_minutes": in.TimeoutMinutes,
+			"icon": in.Icon, "label": in.Label, "enabled": in.Enabled, "sort": in.Sort, "timeout_minutes": in.TimeoutMinutes, "checkout_mode": in.CheckoutMode,
 		}
 		if strings.TrimSpace(in.Secret) != "" {
 			updates["secret"] = in.Secret

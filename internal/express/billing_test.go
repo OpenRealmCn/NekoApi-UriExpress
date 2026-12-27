@@ -16,7 +16,7 @@ type stubPay struct {
 	amount int64
 }
 
-func (s stubPay) CheckoutURL(PayChannel, PayOrder, string, string) (string, error) {
+func (s stubPay) CheckoutURL(context.Context, PayChannel, PayOrder, string, string, string) (string, error) {
 	return "https://pay.example/submit.php", nil
 }
 func (s stubPay) VerifyNotify(channel PayChannel, values url.Values) error {

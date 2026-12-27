@@ -145,6 +145,7 @@ export type Channel = {
   enabled: boolean
   sort: number
   timeout_minutes: number
+  checkout_mode?: 'auto' | 'mapi' | 'submit'
 }
 export type Entitlement = {
   id: number
